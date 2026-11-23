@@ -19,8 +19,9 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import ANY, DEFAULT, MagicMock, patch
 
+from PIL import Image
 from PySide6.QtCore import QEvent, Qt, QProcess, QThread, qInstallMessageHandler
 from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
@@ -33,6 +34,7 @@ from src.domain.generation_metadata import GenerationMetadata
 from src.domain.lora import LoRA
 from src.engines.comfyui_engine import ComfyUIEngineError
 from src.engines.comfyui_launch import ComfyUILaunchConfig
+from src.engines.output_size_plan import plan_reference_mode
 from src.infrastructure.storage.workspace_storage import WorkspaceStorage, WorkspaceStorageError
 from src.managers.generation_manager import (
     REFERENCE_ROLE_POSE_COMPOSITION,
@@ -103,9 +105,45 @@ def _controlled_generate(output_path, started_evt, release_evt, timeout: float =
         started_evt.set()
         if not release_evt.wait(timeout=timeout):
             raise RuntimeError("release_evt never set - test harness bug")
-        Path(output_path).write_bytes(b"controlled-generated-bytes")
+        _write_png(output_path)
         return str(output_path)
     return _generate
+
+
+def _write_png(path, width: int = 512, height: int = 512) -> str:
+    """
+    A real, readable PNG at `path` (512 x 512 by default, the page's own
+    default size). Since a received file that cannot be read is reported
+    as an error rather than accepted, every generated-file fixture must
+    be a genuine image.
+    """
+    Image.new("RGB", (width, height), (120, 80, 200)).save(str(path), format="PNG")
+    return str(path)
+
+
+def _png_on_demand(generation_manager):
+    """
+    Makes the mocked generate() behave like a real engine as far as the
+    file is concerned: the path it returns always names a real, readable
+    image, recreated if a previous cycle deleted it (a rejected or
+    regenerated result is deleted from disk). A test that sets its own
+    side_effect replaces this, and must write its own files.
+    """
+    def _side_effect(*args, **kwargs):
+        path = generation_manager.generate.return_value
+        if isinstance(path, str) and not Path(path).exists():
+            _write_png(path)
+        return DEFAULT
+    generation_manager.generate.side_effect = _side_effect
+
+
+def _write_png_with_orientation(path, stored_width, stored_height, orientation):
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    Image.new("RGB", (stored_width, stored_height), (10, 20, 30)).save(
+        str(path), format="PNG", exif=exif
+    )
+    return str(path)
 
 
 def _wait_until(predicate, timeout: float = 5.0) -> bool:
@@ -133,10 +171,11 @@ class InferencePageTest(unittest.TestCase):
         self.outputs_dir.mkdir(parents=True, exist_ok=True)
 
         self.generated_path = str(self.outputs_dir / "generated.png")
-        Path(self.generated_path).write_bytes(b"fake-png-bytes")
+        _write_png(self.generated_path)
 
         self.generation_manager = MagicMock()
         self.generation_manager.generate.return_value = self.generated_path
+        _png_on_demand(self.generation_manager)
 
         self.prompt_manager = MagicMock()
         self.prompt_assistant_manager = MagicMock()
@@ -264,16 +303,23 @@ class InferencePageTest(unittest.TestCase):
         self.assertIsNotNone(self.page._pending_pixmap)
         self.assertFalse(self.page.preview_label.pixmap().isNull())
 
-    def test_preview_is_cleared_for_an_unreadable_image_file(self):
-        # generated_path holds non-image bytes (b"fake-png-bytes") in
-        # every test — QPixmap load fails, and this must not crash: the
-        # pending state is still tracked (Accept/Reject/Regenerate stay
-        # usable), only the visual preview itself is absent.
-        self._generate()
+    def test_an_unreadable_received_file_shows_no_preview_and_cannot_be_accepted(self):
+        # Before Mission 187 an unreadable file was still offered as a
+        # pending result with an empty preview. A received file that
+        # cannot be read is now an error: no preview, nothing pending,
+        # nothing that Accept could record (the detailed behavior is
+        # covered by InferencePageOutputSizeTest).
+        Path(self.generated_path).write_bytes(b"not an image")
+        self.generation_manager.generate.side_effect = None
+
+        with patch("src.ui.pages.inference_page.QMessageBox.critical") as mock_critical:
+            self._generate()
+            mock_critical.assert_called_once()
 
         self.assertIsNone(self.page._pending_pixmap)
+        self.assertIsNone(self.page._pending_path)
         self.assertTrue(self.page.preview_label.pixmap() is None or self.page.preview_label.pixmap().isNull())
-        self.assertTrue(self.page.accept_button.isEnabled())
+        self.assertFalse(self.page.accept_button.isEnabled())
 
     # --- 2. Accept -> add_images exactly once ---
 
@@ -414,7 +460,7 @@ class InferencePageTest(unittest.TestCase):
             prompts_seen.append(prompt_text)
             if len(prompts_seen) == 1:
                 return self.generated_path
-            Path(second_path).write_bytes(b"fake-png-bytes-2")
+            _write_png(second_path)
             return second_path
 
         self.generation_manager.generate.side_effect = generate_side_effect
@@ -495,7 +541,7 @@ class InferencePageTest(unittest.TestCase):
             prompts_seen.append(prompt_text)
             if len(prompts_seen) == 1:
                 return self.generated_path
-            Path(second_path).write_bytes(b"fake-png-bytes-2")
+            _write_png(second_path)
             return second_path
 
         self.generation_manager.generate.side_effect = generate_side_effect
@@ -573,7 +619,7 @@ class InferencePageTest(unittest.TestCase):
                 prompts_seen.append(prompt_text)
                 if len(prompts_seen) == 1:
                     return self.generated_path
-                Path(second_path).write_bytes(b"fake-png-bytes-race")
+                _write_png(second_path)
                 return second_path
 
             self.generation_manager.generate.side_effect = generate_side_effect
@@ -609,10 +655,18 @@ class InferencePageTest(unittest.TestCase):
         qInstallMessageHandler(lambda mode, context, message: captured_messages.append(message))
         try:
             second_path = str(self.outputs_dir / "generated_race_error.png")
-            self.generation_manager.generate.side_effect = [
-                GenerationError("boom"),
-                second_path,
-            ]
+            outcomes = [GenerationError("boom"), second_path]
+
+            def generate_side_effect(*args, **kwargs):
+                outcome = outcomes.pop(0)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                # The engine's file must exist and be a real image: a
+                # received file that cannot be read is an error.
+                _write_png(outcome)
+                return outcome
+
+            self.generation_manager.generate.side_effect = generate_side_effect
 
             self.page.prompt.setPlainText("first")
             self.page.generate_button.click()
@@ -678,7 +732,7 @@ class InferencePageTest(unittest.TestCase):
             prompts_seen.append(prompt_text)
             if len(prompts_seen) == 1:
                 return self.generated_path
-            Path(second_path).write_bytes(b"fake-png-bytes-2")
+            _write_png(second_path)
             return second_path
 
         self.generation_manager.generate.side_effect = generate_side_effect
@@ -846,7 +900,7 @@ class InferencePageTest(unittest.TestCase):
 
         outputs_b = str(Path(folder_b) / "outputs")
         path_b = str(Path(outputs_b) / "generated_b.png")
-        Path(path_b).write_bytes(b"fake-png-bytes-b")
+        _write_png(path_b)
         self.generation_manager.generate.side_effect = None
         self.generation_manager.generate.return_value = path_b
 
@@ -967,7 +1021,14 @@ class InferencePageTest(unittest.TestCase):
 
     # --- Mission 022: reference image selection and propagation ---
 
-    def _select_reference(self, file_path):
+    def _select_reference(self, file_path, create=True):
+        # A selected reference is read at once (its size after EXIF
+        # orientation decides the size choices), so a fixture path must
+        # name a real image: it is created as a 512 x 512 PNG when it does
+        # not exist yet. create=False keeps a path exactly as given, for
+        # the tests about missing or unreadable references.
+        if create and not Path(file_path).exists():
+            _write_png(file_path)
         with patch(
             "src.ui.pages.inference_page.QFileDialog.getOpenFileName",
             return_value=(file_path, ""),
@@ -1056,6 +1117,7 @@ class InferencePageTest(unittest.TestCase):
             negative_prompt="text, watermark",
             lora_name="",
             engine=ANY,
+            size_plan=plan_reference_mode(512, 512),
         )
 
     def test_changing_selection_after_launch_does_not_affect_the_in_flight_snapshot(self):
@@ -1101,6 +1163,7 @@ class InferencePageTest(unittest.TestCase):
             negative_prompt="text, watermark",
             lora_name="",
             engine=ANY,
+            size_plan=plan_reference_mode(512, 512),
         )
 
     def test_reference_reset_on_workspace_switch(self):
@@ -1474,6 +1537,7 @@ class InferencePageTest(unittest.TestCase):
             negative_prompt="text, watermark",
             lora_name="",
             engine=ANY,
+            size_plan=plan_reference_mode(512, 512),
         )
 
     def test_generate_with_custom_strength_forwards_converted_value(self):
@@ -1498,6 +1562,7 @@ class InferencePageTest(unittest.TestCase):
             negative_prompt="text, watermark",
             lora_name="",
             engine=ANY,
+            size_plan=plan_reference_mode(512, 512),
         )
 
     def test_reference_strength_reset_after_removing_reference(self):
@@ -2074,7 +2139,7 @@ class InferencePagePendingResultGuardTest(unittest.TestCase):
         self.outputs_dir = Path(self.folder) / "outputs"
         self.outputs_dir.mkdir(parents=True, exist_ok=True)
         self.generated_path = str(self.outputs_dir / "generated.png")
-        Path(self.generated_path).write_bytes(b"fake-png-bytes")
+        _write_png(self.generated_path)
 
         self.generation_manager = MagicMock()
         self.prompt_manager = MagicMock()
@@ -2465,10 +2530,11 @@ class InferencePageGenerationParametersTest(unittest.TestCase):
         self.outputs_dir.mkdir(parents=True, exist_ok=True)
 
         self.generated_path = str(self.outputs_dir / "generated.png")
-        Path(self.generated_path).write_bytes(b"fake-png-bytes")
+        _write_png(self.generated_path)
 
         self.generation_manager = MagicMock()
         self.generation_manager.generate.return_value = self.generated_path
+        _png_on_demand(self.generation_manager)
 
         self.prompt_manager = MagicMock()
         self.prompt_assistant_manager = MagicMock()
@@ -2516,7 +2582,14 @@ class InferencePageGenerationParametersTest(unittest.TestCase):
         self.page.generate_button.click()
         _pump(2.0)
 
-    def _select_reference(self, file_path):
+    def _select_reference(self, file_path, create=True):
+        # A selected reference is read at once (its size after EXIF
+        # orientation decides the size choices), so a fixture path must
+        # name a real image: it is created as a 512 x 512 PNG when it does
+        # not exist yet. create=False keeps a path exactly as given, for
+        # the tests about missing or unreadable references.
+        if create and not Path(file_path).exists():
+            _write_png(file_path)
         with patch(
             "src.ui.pages.inference_page.QFileDialog.getOpenFileName",
             return_value=(file_path, ""),
@@ -2905,7 +2978,7 @@ class InferencePageGenerationMetadataTest(unittest.TestCase):
         def _fake_generate(prompt_text, output_directory, reference_images=None, reference_strength=None, **kwargs):
             self._next_output_index += 1
             path = Path(output_directory) / f"generated_{self._next_output_index}.png"
-            path.write_bytes(b"fake-png-bytes")
+            _write_png(path)
             return str(path)
 
         self.generation_manager = MagicMock()
@@ -3109,10 +3182,11 @@ class InferencePageLoraSelectorTest(unittest.TestCase):
         self.outputs_dir.mkdir(parents=True, exist_ok=True)
 
         self.generated_path = str(self.outputs_dir / "generated.png")
-        Path(self.generated_path).write_bytes(b"fake-png-bytes")
+        _write_png(self.generated_path)
 
         self.generation_manager = MagicMock()
         self.generation_manager.generate.return_value = self.generated_path
+        _png_on_demand(self.generation_manager)
 
         self.prompt_manager = MagicMock()
         self.prompt_assistant_manager = MagicMock()
@@ -3514,10 +3588,11 @@ class InferencePageEngineSelectorTest(unittest.TestCase):
         self.outputs_dir = Path(self.folder) / "outputs"
         self.outputs_dir.mkdir(parents=True, exist_ok=True)
         self.generated_path = str(self.outputs_dir / "generated.png")
-        Path(self.generated_path).write_bytes(b"fake-png-bytes")
+        _write_png(self.generated_path)
 
         self.generation_manager = MagicMock()
         self.generation_manager.generate.return_value = self.generated_path
+        _png_on_demand(self.generation_manager)
         self.generation_manager.list_checkpoints.return_value = ["forge_model.safetensors"]
         self.generation_manager.list_samplers.return_value = ["Euler"]
         self.generation_manager.list_schedulers.return_value = ["Karras"]
@@ -3754,10 +3829,11 @@ class InferencePageComfyUILifecycleHandoffTest(unittest.TestCase):
         self.outputs_dir = Path(self.folder) / "outputs"
         self.outputs_dir.mkdir(parents=True, exist_ok=True)
         self.generated_path = str(self.outputs_dir / "generated.png")
-        Path(self.generated_path).write_bytes(b"fake-png-bytes")
+        _write_png(self.generated_path)
 
         self.generation_manager = MagicMock()
         self.generation_manager.generate.return_value = self.generated_path
+        _png_on_demand(self.generation_manager)
 
         self.prompt_manager = MagicMock()
         self.prompt_assistant_manager = MagicMock()
@@ -4253,10 +4329,11 @@ class InferencePageComfyUILifecycleRealStartTest(unittest.TestCase):
         self.outputs_dir = Path(self.folder) / "outputs"
         self.outputs_dir.mkdir(parents=True, exist_ok=True)
         self.generated_path = str(self.outputs_dir / "generated.png")
-        Path(self.generated_path).write_bytes(b"fake-png-bytes")
+        _write_png(self.generated_path)
 
         self.generation_manager = MagicMock()
         self.generation_manager.generate.return_value = self.generated_path
+        _png_on_demand(self.generation_manager)
 
         self.prompt_manager = MagicMock()
         self.prompt_assistant_manager = MagicMock()
@@ -4490,7 +4567,7 @@ class _InferencePageRealExposureCase(unittest.TestCase):
         outputs_dir = Path(self.folder) / "outputs"
         outputs_dir.mkdir(parents=True, exist_ok=True)
         self.generated_path = str(outputs_dir / "generated.png")
-        Path(self.generated_path).write_bytes(b"fake-png-bytes")
+        _write_png(self.generated_path)
 
         self.lora_library_manager = LoRALibraryManager(storage_directory=Path(self.tmp_dir) / "lora_library")
         source_file = Path(self.tmp_dir) / "StyleA_weights.safetensors"
@@ -4501,6 +4578,7 @@ class _InferencePageRealExposureCase(unittest.TestCase):
 
         self.generation_manager = MagicMock()
         self.generation_manager.generate.return_value = self.generated_path
+        _png_on_demand(self.generation_manager)
         self.application_settings_manager = MagicMock()
         self.application_settings_manager.settings.comfyui_lora_expose_path = str(self.expose_root)
         self.application_settings_manager.settings.forge_lora_expose_path = str(self.expose_root)
@@ -4622,6 +4700,573 @@ class InferencePageExposureFailureInvariantTest(_InferencePageRealExposureCase):
         self.assertTrue(alias_path.is_file())
         self.assertTrue(os.path.samefile(alias_path, self.entry.files[0]))
 
+
+
+class InferencePageOutputSizeTest(unittest.TestCase):
+    """
+    Mission 187: output size choices for a generation with a reference
+    (size of the reference by default, custom size with a proportion
+    choice), the "planned size" line, references that cannot be used as
+    they are, the size read from the received file, and the choices
+    recorded in the metadata. GenerationManager is mocked (a real PNG is
+    written wherever an engine would write one); the widgets, the worker
+    and the workspace are real.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp_dir, ignore_errors=True)
+        self.folder = Path(self.tmp_dir) / "InferenceProject"
+
+        self.event_bus = EventBus()
+        self.workspace_manager = WorkspaceManager(event_bus=self.event_bus)
+        self.workspace_manager.create(self.folder)
+
+        self.outputs_dir = Path(self.folder) / "outputs"
+        self.outputs_dir.mkdir(parents=True, exist_ok=True)
+
+        self.reference_dir = Path(self.tmp_dir) / "references"
+        self.reference_dir.mkdir()
+
+        self.generated_path = str(self.outputs_dir / "generated.png")
+        self.generation_manager = MagicMock()
+        self.generation_manager.generate.return_value = self.generated_path
+        _png_on_demand(self.generation_manager)
+
+        self.lora_library_manager = MagicMock()
+        self.lora_library_manager.list_loras.return_value = []
+        self.character_manager = MagicMock()
+        self.character_manager.principal_character = None
+        self.comfyui_lifecycle_manager = MagicMock()
+        self.comfyui_lifecycle_manager.state = RUNNING_OWNED
+
+        self.page = InferencePage(
+            self.generation_manager,
+            self.workspace_manager,
+            MagicMock(),
+            MagicMock(),
+            self.character_manager,
+            self.lora_library_manager,
+            MagicMock(),
+            MagicMock(),
+            MagicMock(),
+            comfyui_lifecycle_manager=self.comfyui_lifecycle_manager,
+        )
+
+    def tearDown(self):
+        self.page.shutdown()
+
+    # --- helpers ---
+
+    def _reference(self, name="ref.png", width=941, height=1672):
+        return _write_png(self.reference_dir / name, width, height)
+
+    def _select(self, path):
+        with patch(
+            "src.ui.pages.inference_page.QFileDialog.getOpenFileName",
+            return_value=(path, ""),
+        ):
+            self.page.select_reference_button.click()
+
+    def _generate(self, prompt_text="a red fox"):
+        self.page.prompt.setPlainText(prompt_text)
+        self.page.generate_button.click()
+        _pump(2.0)
+
+    def _kwargs(self):
+        return self.generation_manager.generate.call_args.kwargs
+
+    def _returns_image_of_size(self, width, height, name="result.png"):
+        path = str(self.outputs_dir / name)
+
+        def _side_effect(*args, **kwargs):
+            _write_png(path, width, height)
+            return path
+
+        self.generation_manager.generate.side_effect = _side_effect
+        return path
+
+    def _choose_custom(self, width, height, aspect=None):
+        self.page.size_mode_custom_radio.click()
+        self.page.width_spinbox.setValue(width)
+        self.page.height_spinbox.setValue(height)
+        if aspect is not None:
+            self.page.aspect_combo.setCurrentIndex(self.page.aspect_combo.findData(aspect))
+
+    def _accepted_metadata(self):
+        self.page.accept_button.click()
+        return self.workspace_manager.current_workspace.images[-1].generation_metadata
+
+    # --- the controls and the planned size ---
+
+    def test_without_a_reference_the_size_controls_are_idle_and_the_fields_are_in_charge(self):
+        self.assertFalse(self.page.size_mode_reference_radio.isEnabled())
+        self.assertFalse(self.page.size_mode_custom_radio.isEnabled())
+        self.assertFalse(self.page.aspect_combo.isEnabled())
+        self.assertTrue(self.page.width_spinbox.isEnabled())
+        self.assertTrue(self.page.height_spinbox.isEnabled())
+        self.assertIn("Taille de sortie prévue : 512 × 512", self.page.output_size_label.text())
+
+    def test_a_reference_selects_the_reference_size_mode_by_default(self):
+        self._select(self._reference())
+
+        self.assertTrue(self.page.size_mode_reference_radio.isEnabled())
+        self.assertTrue(self.page.size_mode_reference_radio.isChecked())
+        self.assertTrue(self.page.size_mode_custom_radio.isEnabled())
+        self.assertFalse(self.page.size_mode_custom_radio.isChecked())
+        self.assertFalse(self.page.aspect_combo.isEnabled())
+        self.assertFalse(self.page.width_spinbox.isEnabled())
+        self.assertFalse(self.page.height_spinbox.isEnabled())
+        self.assertFalse(self.page.reference_problem_label.isVisibleTo(self.page))
+
+    def test_the_planned_size_line_states_a_crop_not_a_rounding_or_a_resize(self):
+        self._select(self._reference(width=941, height=1672))
+
+        text = self.page.output_size_label.text()
+        self.assertIn("Taille de sortie prévue : 936 × 1672", text)
+        self.assertIn("recadrée de 5 px en largeur (2 à gauche, 3 à droite)", text)
+        self.assertNotIn("arrondi", text)
+        self.assertNotIn("redimensionn", text)
+
+    def test_the_orientation_of_the_reference_is_part_of_its_size(self):
+        # Stored 1672 x 941 with orientation 6: shown as 941 x 1672.
+        path = _write_png_with_orientation(self.reference_dir / "rotated.png", 1672, 941, 6)
+
+        self._select(path)
+
+        self.assertIn("référence 941 × 1672", self.page.output_size_label.text())
+        self.assertIn("936 × 1672", self.page.output_size_label.text())
+
+    def test_custom_mode_enables_the_fields_and_the_proportion_choice(self):
+        self._select(self._reference())
+
+        self.page.size_mode_custom_radio.click()
+
+        self.assertTrue(self.page.size_mode_custom_radio.isChecked())
+        self.assertTrue(self.page.width_spinbox.isEnabled())
+        self.assertTrue(self.page.height_spinbox.isEnabled())
+        self.assertTrue(self.page.aspect_combo.isEnabled())
+
+    def test_the_planned_size_line_follows_the_custom_choices(self):
+        self._select(self._reference())
+
+        self._choose_custom(832, 1216, "crop")
+        crop_text = self.page.output_size_label.text()
+        self._choose_custom(832, 1216, "stretch")
+        stretch_text = self.page.output_size_label.text()
+
+        self.assertIn("Taille de sortie prévue : 832 × 1216", crop_text)
+        self.assertIn("recadrée au centre", crop_text)
+        self.assertIn("Taille de sortie prévue : 832 × 1216", stretch_text)
+        self.assertIn("étirée", stretch_text)
+
+    def test_going_back_to_the_reference_size_disables_the_fields_again(self):
+        self._select(self._reference())
+        self.page.size_mode_custom_radio.click()
+
+        self.page.size_mode_reference_radio.click()
+
+        self.assertTrue(self.page.size_mode_reference_radio.isChecked())
+        self.assertFalse(self.page.width_spinbox.isEnabled())
+        self.assertFalse(self.page.aspect_combo.isEnabled())
+
+    def test_the_size_choices_are_kept_for_the_session_across_references(self):
+        self._select(self._reference("first.png"))
+        self._choose_custom(832, 1216, "stretch")
+
+        self.page.remove_reference_button.click()
+        self.assertTrue(self.page.width_spinbox.isEnabled())
+        self._select(self._reference("second.png", 600, 800))
+
+        self.assertTrue(self.page.size_mode_custom_radio.isChecked())
+        self.assertEqual(self.page.aspect_combo.currentData(), "stretch")
+        self.assertEqual((self.page.width_spinbox.value(), self.page.height_spinbox.value()), (832, 1216))
+
+    def test_the_size_choices_survive_an_engine_switch(self):
+        self._select(self._reference())
+        self._choose_custom(832, 1216, "stretch")
+
+        self.page.engine_combo.setCurrentIndex(self.page.engine_combo.findData("forge"))
+
+        self.assertTrue(self.page.size_mode_custom_radio.isChecked())
+        self.assertEqual(self.page.aspect_combo.currentData(), "stretch")
+        self.assertEqual(self.page.width_spinbox.value(), 832)
+
+    def test_the_size_controls_are_frozen_during_a_generation_and_restored_after(self):
+        self._select(self._reference())
+        self.page.size_mode_custom_radio.click()
+
+        self.page._set_generation_controls_enabled(False)
+        for widget in (
+            self.page.size_mode_reference_radio, self.page.size_mode_custom_radio,
+            self.page.aspect_combo, self.page.width_spinbox, self.page.height_spinbox,
+        ):
+            self.assertFalse(widget.isEnabled())
+
+        self.page._set_generation_controls_enabled(True)
+        self.assertTrue(self.page.size_mode_custom_radio.isEnabled())
+        self.assertTrue(self.page.aspect_combo.isEnabled())
+        self.assertTrue(self.page.width_spinbox.isEnabled())
+
+    # --- references that cannot be used as they are ---
+
+    def test_a_reference_above_the_interface_limit_forces_the_custom_size_with_a_warning(self):
+        self._select(self._reference("big.png", 2049, 500))
+
+        self.assertFalse(self.page.size_mode_reference_radio.isEnabled())
+        self.assertTrue(self.page.size_mode_custom_radio.isChecked())
+        self.assertTrue(self.page.width_spinbox.isEnabled())
+        problem = self.page.reference_problem_label.text()
+        self.assertTrue(self.page.reference_problem_label.isVisibleTo(self.page))
+        self.assertIn("2049 × 500", problem)
+        self.assertIn("limite de l'interface", problem)
+        self.assertIn("VRAM", problem)
+        self.assertIn("sans aucun redimensionnement silencieux", problem)
+
+    def test_nothing_is_resized_silently_the_planned_line_names_the_adaptation(self):
+        self._select(self._reference("big.png", 2049, 500))
+
+        text = self.page.output_size_label.text()
+        self.assertIn("référence 2049 × 500", text)
+        self.assertIn("Taille de sortie prévue : 512 × 512", text)
+        # 2049 x 500 asked as 512 x 512: the sides are cropped around the
+        # centre down to 500 x 500, then that square is scaled to 512.
+        self.assertIn("recadrée au centre (retrait de 76 % de la largeur)", text)
+        self.assertIn("agrandie ×1,02", text)
+
+    def test_a_very_large_reference_planned_line_says_it_is_reduced(self):
+        self._select(self._reference("huge.png", 4096, 6144))
+
+        self.page.width_spinbox.setValue(512)
+        self.page.height_spinbox.setValue(768)
+
+        text = self.page.output_size_label.text()
+        self.assertIn("référence 4096 × 6144", text)
+        self.assertIn("réduite ×0,12", text)
+
+    def test_a_large_reference_can_be_generated_with_a_custom_size(self):
+        self._select(self._reference("big.png", 2049, 500))
+        self._choose_custom(768, 512, "crop")
+
+        self._generate()
+
+        plan = self._kwargs()["size_plan"]
+        self.assertEqual((plan.source_width, plan.source_height), (2049, 500))
+        self.assertEqual((plan.output_width, plan.output_height), (768, 512))
+        self.assertEqual(plan.size_mode, "custom")
+
+    def test_a_small_readable_reference_can_be_used_with_an_explicit_custom_adaptation(self):
+        self._select(self._reference("small.png", 48, 640))
+
+        self.assertFalse(self.page.size_mode_reference_radio.isEnabled())
+        self.assertIn("inférieur à 64 px", self.page.reference_problem_label.text())
+
+        self._choose_custom(512, 512, "crop")
+        self.assertIn("agrandie", self.page.output_size_label.text())
+        self._generate()
+
+        plan = self._kwargs()["size_plan"]
+        self.assertEqual((plan.source_width, plan.source_height), (48, 640))
+        self.assertEqual((plan.output_width, plan.output_height), (512, 512))
+
+    def test_the_forced_custom_mode_does_not_forget_the_users_own_choice(self):
+        self._select(self._reference("normal.png", 941, 1672))
+        self.assertTrue(self.page.size_mode_reference_radio.isChecked())
+
+        self._select(self._reference("big.png", 2049, 500))
+        self.assertTrue(self.page.size_mode_custom_radio.isChecked())
+
+        self._select(self._reference("again.png", 941, 1672))
+        self.assertTrue(self.page.size_mode_reference_radio.isChecked())
+        self.assertFalse(self.page.reference_problem_label.isVisibleTo(self.page))
+
+    def test_an_unreadable_reference_blocks_the_generation_with_a_clear_error(self):
+        broken = self.reference_dir / "broken.png"
+        broken.write_bytes(b"this is not an image")
+        self._select(str(broken))
+
+        self.assertTrue(self.page.reference_problem_label.isVisibleTo(self.page))
+        self.assertIn("Référence illisible", self.page.reference_problem_label.text())
+        self.assertIn("n'y change rien", self.page.reference_problem_label.text())
+        # No size choice can work around it: neither mode is offered.
+        self.assertFalse(self.page.size_mode_reference_radio.isEnabled())
+        self.assertFalse(self.page.size_mode_custom_radio.isEnabled())
+        self.assertFalse(self.page.width_spinbox.isEnabled())
+
+        self.page.prompt.setPlainText("a red fox")
+        with patch("src.ui.pages.inference_page.QMessageBox.warning") as mock_warning:
+            self.page.generate_button.click()
+            mock_warning.assert_called_once()
+            self.assertEqual(mock_warning.call_args.args[1], "Référence illisible")
+
+        self.generation_manager.generate.assert_not_called()
+        self.assertTrue(self.page.generate_button.isEnabled())
+
+    def test_a_reference_that_disappears_after_selection_blocks_the_generation(self):
+        path = self._reference()
+        self._select(path)
+        Path(path).unlink()
+
+        self.page.prompt.setPlainText("a red fox")
+        with patch("src.ui.pages.inference_page.QMessageBox.warning") as mock_warning:
+            self.page.generate_button.click()
+            mock_warning.assert_called_once()
+
+        self.generation_manager.generate.assert_not_called()
+        self.assertFalse(self.page.size_mode_custom_radio.isEnabled())
+
+    def test_a_reference_replaced_by_an_unreadable_file_after_selection_is_caught_at_regenerate(self):
+        path = self._reference()
+        self._select(path)
+        self._generate()
+        self.assertIsNotNone(self.page._pending_path)
+        Path(path).write_bytes(b"damaged")
+
+        with patch("src.ui.pages.inference_page.QMessageBox.warning") as mock_warning:
+            self.page.regenerate_button.click()
+            mock_warning.assert_called_once()
+
+        # The pending result was NOT destroyed by the refused regeneration.
+        self.assertIsNotNone(self.page._pending_path)
+        self.assertTrue(self.page.accept_button.isEnabled())
+
+    def test_an_invalid_custom_size_with_a_reference_is_refused_before_any_engine_call(self):
+        self._select(self._reference())
+        self._choose_custom(512, 512)
+        self.page.width_spinbox.setValue(513)
+
+        self.page.prompt.setPlainText("a red fox")
+        with patch("src.ui.pages.inference_page.QMessageBox.warning") as mock_warning:
+            self.page.generate_button.click()
+            mock_warning.assert_called_once()
+            self.assertEqual(mock_warning.call_args.args[1], "Résolution invalide")
+
+        self.generation_manager.generate.assert_not_called()
+
+    def test_the_fields_are_not_validated_in_reference_size_mode(self):
+        self._select(self._reference())
+        self.page.width_spinbox.setValue(513)
+
+        self._generate()
+
+        self.generation_manager.generate.assert_called_once()
+
+    # --- what is sent ---
+
+    def test_reference_size_mode_sends_a_reference_plan(self):
+        self._select(self._reference(width=941, height=1672))
+
+        self._generate()
+
+        plan = self._kwargs()["size_plan"]
+        self.assertEqual(plan.size_mode, "reference")
+        self.assertEqual(plan.aspect_mode, "")
+        self.assertEqual((plan.output_width, plan.output_height), (936, 1672))
+        self.assertEqual((plan.crop_left, plan.crop_right), (2, 3))
+
+    def test_custom_choices_are_sent_in_the_plan(self):
+        self._select(self._reference())
+        self._choose_custom(832, 1216, "stretch")
+
+        self._generate()
+
+        plan = self._kwargs()["size_plan"]
+        self.assertEqual(plan.size_mode, "custom")
+        self.assertEqual(plan.aspect_mode, "stretch")
+        self.assertEqual((plan.output_width, plan.output_height), (832, 1216))
+
+    def test_without_a_reference_no_plan_is_sent(self):
+        self._generate()
+
+        self.assertNotIn("size_plan", self._kwargs())
+
+    def test_the_plan_is_decided_at_the_click_not_re_read_from_the_widgets_later(self):
+        self._select(self._reference(width=941, height=1672))
+        started, release = threading.Event(), threading.Event()
+        self.generation_manager.generate.side_effect = _controlled_generate(
+            self.generated_path, started, release
+        )
+
+        self.page.prompt.setPlainText("a red fox")
+        self.page.generate_button.click()
+        self.assertTrue(_wait_until(started.is_set))
+        sent_plan = self._kwargs()["size_plan"]
+        self.page.width_spinbox.setValue(1024)
+        self.page.aspect_combo.setCurrentIndex(1)
+
+        release.set()
+        _pump(1.0)
+
+        self.assertEqual((sent_plan.output_width, sent_plan.output_height), (936, 1672))
+        self.assertEqual(self.page._pending_result_metadata.requested_width, 936)
+
+    def test_the_original_reference_file_is_never_modified_by_a_generation(self):
+        path = self._reference()
+        before = (Path(path).read_bytes(), Path(path).stat().st_mtime_ns)
+        self._select(path)
+
+        self._generate()
+        self.page.accept_button.click()
+
+        self.assertEqual((Path(path).read_bytes(), Path(path).stat().st_mtime_ns), before)
+        self.assertEqual([p.name for p in self.reference_dir.iterdir()], ["ref.png"])
+
+    # --- what is recorded: the file received, never the request ---
+
+    def test_recorded_width_and_height_are_those_of_the_received_file(self):
+        self._select(self._reference(width=941, height=1672))
+        self._returns_image_of_size(936, 1672)
+
+        self._generate()
+        metadata = self._accepted_metadata()
+
+        self.assertEqual((metadata.width, metadata.height), (936, 1672))
+        self.assertEqual((metadata.requested_width, metadata.requested_height), (936, 1672))
+
+    def test_a_received_size_different_from_the_request_is_recorded_as_received_and_shown(self):
+        self._select(self._reference(width=941, height=1672))
+        self._returns_image_of_size(941, 1672)
+
+        self._generate()
+
+        label = self.page.result_size_label.text()
+        self.assertIn("Attention", label)
+        self.assertIn("941 × 1672", label)
+        self.assertIn("936 × 1672", label)
+        metadata = self._accepted_metadata()
+        self.assertEqual((metadata.width, metadata.height), (941, 1672))
+        # The gap stays traceable: what was asked is recorded too.
+        self.assertEqual((metadata.requested_width, metadata.requested_height), (936, 1672))
+        self.assertEqual(self.page.result_size_label.text(), "")
+
+    def test_a_received_size_equal_to_the_request_shows_no_warning(self):
+        self._select(self._reference(width=941, height=1672))
+        self._returns_image_of_size(936, 1672)
+
+        self._generate()
+
+        self.assertEqual(self.page.result_size_label.text(), "Taille obtenue : 936 × 1672 px.")
+
+    def test_without_a_reference_the_received_size_is_recorded_too(self):
+        self._returns_image_of_size(520, 512)
+
+        self._generate()
+
+        self.assertIn("Attention", self.page.result_size_label.text())
+        metadata = self._accepted_metadata()
+        self.assertEqual((metadata.width, metadata.height), (520, 512))
+        self.assertEqual((metadata.requested_width, metadata.requested_height), (512, 512))
+        self.assertEqual((metadata.size_mode, metadata.aspect_mode), ("", ""))
+
+    def test_the_modes_are_recorded_for_the_reference_size_mode(self):
+        self._select(self._reference())
+        self._returns_image_of_size(936, 1672)
+
+        self._generate()
+        metadata = self._accepted_metadata()
+
+        self.assertEqual((metadata.size_mode, metadata.aspect_mode), ("reference", ""))
+
+    def test_the_modes_are_recorded_for_each_custom_proportion_choice(self):
+        for aspect in ("crop", "stretch"):
+            with self.subTest(aspect=aspect):
+                self._select(self._reference(f"ref_{aspect}.png"))
+                self._choose_custom(832, 1216, aspect)
+                self._returns_image_of_size(832, 1216, name=f"result_{aspect}.png")
+
+                self._generate()
+                metadata = self._accepted_metadata()
+
+                self.assertEqual((metadata.size_mode, metadata.aspect_mode), ("custom", aspect))
+                self.assertEqual((metadata.width, metadata.height), (832, 1216))
+                self.assertEqual((metadata.requested_width, metadata.requested_height), (832, 1216))
+
+    def test_the_recorded_choices_survive_a_project_reload(self):
+        self._select(self._reference())
+        self._choose_custom(832, 1216, "stretch")
+        self._returns_image_of_size(832, 1216)
+        self._generate()
+        self.page.accept_button.click()
+        self.page.shutdown()
+
+        reopened = WorkspaceManager(event_bus=EventBus())
+        reopened.open(self.folder)
+        metadata = reopened.current_workspace.images[0].generation_metadata
+
+        self.assertEqual((metadata.size_mode, metadata.aspect_mode), ("custom", "stretch"))
+        self.assertEqual((metadata.requested_width, metadata.requested_height), (832, 1216))
+        self.assertEqual((metadata.width, metadata.height), (832, 1216))
+
+    def test_the_result_size_line_is_cleared_on_reject(self):
+        self._returns_image_of_size(512, 512)
+        self._generate()
+        self.assertNotEqual(self.page.result_size_label.text(), "")
+
+        self.page.reject_button.click()
+
+        self.assertEqual(self.page.result_size_label.text(), "")
+
+    # --- a received file that cannot be read is not a successful generation ---
+
+    def test_an_unreadable_received_file_is_an_error_never_a_pending_result(self):
+        broken = self.outputs_dir / "broken_result.png"
+        broken.write_bytes(b"not an image at all")
+        self.generation_manager.generate.side_effect = None
+        self.generation_manager.generate.return_value = str(broken)
+
+        with patch("src.ui.pages.inference_page.QMessageBox.critical") as mock_critical:
+            self._generate()
+            mock_critical.assert_called_once()
+            message = mock_critical.call_args.args[2]
+
+        self.assertIn("illisible", message)
+        self.assertIn(str(broken), message)
+        self.assertIsNone(self.page._pending_path)
+        self.assertIsNone(self.page._pending_result_metadata)
+        self.assertFalse(self.page.accept_button.isEnabled())
+        self.assertFalse(self.page.regenerate_button.isEnabled())
+        self.assertTrue(self.page.generate_button.isEnabled())
+        self.assertEqual(self.workspace_manager.current_workspace.images, [])
+
+    def test_an_unreadable_received_file_is_kept_untouched_for_diagnosis(self):
+        broken = self.outputs_dir / "broken_result.png"
+        broken.write_bytes(b"not an image at all")
+        before = (broken.read_bytes(), broken.stat().st_mtime_ns)
+        self.generation_manager.generate.side_effect = None
+        self.generation_manager.generate.return_value = str(broken)
+
+        with patch("src.ui.pages.inference_page.QMessageBox.critical"):
+            self._generate()
+
+        self.assertTrue(broken.exists())
+        self.assertEqual((broken.read_bytes(), broken.stat().st_mtime_ns), before)
+        self.assertEqual(sorted(p.name for p in self.outputs_dir.iterdir()), ["broken_result.png"])
+
+    def test_after_an_unreadable_received_file_the_page_can_generate_again(self):
+        broken = self.outputs_dir / "broken_result.png"
+        broken.write_bytes(b"not an image at all")
+        self.generation_manager.generate.side_effect = None
+        self.generation_manager.generate.return_value = str(broken)
+        with patch("src.ui.pages.inference_page.QMessageBox.critical"):
+            self._generate()
+
+        self._returns_image_of_size(512, 512)
+        self._generate()
+
+        self.assertIsNotNone(self.page._pending_path)
+        self.assertTrue(self.page.accept_button.isEnabled())
+
+    def test_an_unreadable_received_file_never_records_zero_by_zero(self):
+        broken = self.outputs_dir / "broken_result.png"
+        broken.write_bytes(b"not an image at all")
+        self.generation_manager.generate.side_effect = None
+        self.generation_manager.generate.return_value = str(broken)
+
+        with patch("src.ui.pages.inference_page.QMessageBox.critical"):
+            self._generate()
+        self.page.accept_button.click()
+
+        self.assertEqual(self.workspace_manager.current_workspace.images, [])
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ from PySide6.QtCore import QThread, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QWidget,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QPushButton,
+    QRadioButton,
     QSlider,
     QSpinBox,
     QTextEdit,
@@ -30,6 +32,19 @@ from src.managers.generation_manager import (
     Reference,
 )
 from src.domain.generation_metadata import GenerationMetadata, GenerationReference
+from src.engines.output_size_plan import (
+    ASPECT_MODE_CROP,
+    ASPECT_MODE_STRETCH,
+    SIZE_MODE_CUSTOM,
+    SIZE_MODE_REFERENCE,
+    OutputSizeError,
+    OutputSizePlan,
+    build_output_plan,
+    describe_plan,
+    describe_reference_problems,
+    reference_mode_problems,
+)
+from src.engines.reference_image import ReferenceImageError, read_oriented_size
 from src.managers.lora_library_manager import LoRALibraryError
 from src.managers.prompt_assistant_manager import CharacterContext
 from src.managers.workspace_manager import WorkspaceManagerError
@@ -138,6 +153,10 @@ class _PendingGenerationRequest(NamedTuple):
     target_engine_key: str
     target_engine: object
     checkpoint_name: Optional[str]
+    # Mission 187: the output size plan of a generation WITH a reference
+    # (None without one), decided once here and read by the worker, the
+    # metadata and nothing else.
+    size_plan: Optional[OutputSizePlan] = None
 
 
 def _build_generation_metadata(request: _PendingGenerationRequest) -> GenerationMetadata:
@@ -152,14 +171,33 @@ def _build_generation_metadata(request: _PendingGenerationRequest) -> Generation
     Always builds fresh GenerationReference instances, never reuses
     request.reference_images itself, so nothing here is ever shared
     between two generation cycles.
+
+    Mission 187: width/height are left at 0 ("unknown") here and are set
+    from the file actually received in _on_generation_finished() -- the
+    size asked of the engine goes to requested_width/requested_height
+    instead (the plan's size with a reference, the width/height fields
+    without one), together with the size choices of a reference-driven
+    generation. No size is ever recorded that was not read from the file.
     """
+    plan = request.size_plan
+    if plan is None:
+        size_mode, aspect_mode = "", ""
+        requested_width, requested_height = request.width, request.height
+    else:
+        size_mode, aspect_mode = plan.size_mode, plan.aspect_mode
+        requested_width, requested_height = plan.output_width, plan.output_height
+
     return GenerationMetadata(
         engine=request.target_engine_key,
         prompt=request.prompt_text,
         negative_prompt=request.negative_prompt,
         seed=request.seed,
-        width=request.width,
-        height=request.height,
+        width=0,
+        height=0,
+        size_mode=size_mode,
+        aspect_mode=aspect_mode,
+        requested_width=requested_width,
+        requested_height=requested_height,
         steps=request.steps,
         cfg=request.cfg,
         sampler_name=request.sampler_name,
@@ -290,6 +328,22 @@ class InferencePage(QWidget):
         # (_start_generation()), the single point where the collection
         # representation begins. No role/semantics are attached to it.
         self._reference_image_path: Optional[str] = None
+
+        # Mission 187: what is known about the selected reference's
+        # geometry -- its size after EXIF orientation (None when no
+        # reference, or when it could not be read) and the readable
+        # reason it could not be read. The user's size choices live in
+        # the widgets themselves (kept for the session, like width/
+        # height); _preferred_size_mode is the choice the user made,
+        # which a reference too small/large forces to "custom" without
+        # forgetting it. _generation_controls_enabled mirrors the last
+        # _set_generation_controls_enabled() call so the size controls
+        # can be refreshed on their own without unfreezing a running
+        # generation.
+        self._reference_size: Optional[tuple] = None
+        self._reference_error: str = ""
+        self._preferred_size_mode: str = SIZE_MODE_REFERENCE
+        self._generation_controls_enabled: bool = True
 
         # Mission 115: at most one generation request awaiting ComfyUI
         # Local's readiness (STOPPED/START_FAILED/STARTING at the moment
@@ -473,6 +527,54 @@ class InferencePage(QWidget):
 
         layout.addLayout(resolution_row)
 
+        # Mission 187: output size choice for a generation WITH a
+        # reference. Visible but disabled without a reference (same
+        # discoverability treatment as the strength slider). "Taille de
+        # la référence" is the default; "Taille personnalisée" enables
+        # the width/height fields above and the proportion choice here.
+        size_mode_row = QHBoxLayout()
+
+        self.size_mode_label = QLabel("Taille de sortie avec une référence :")
+
+        self.size_mode_reference_radio = QRadioButton("Taille de la référence")
+        self.size_mode_custom_radio = QRadioButton("Taille personnalisée")
+        self.size_mode_reference_radio.setChecked(True)
+
+        self.size_mode_group = QButtonGroup(self)
+        self.size_mode_group.addButton(self.size_mode_reference_radio)
+        self.size_mode_group.addButton(self.size_mode_custom_radio)
+
+        self.aspect_label = QLabel("Si les proportions diffèrent :")
+        self.aspect_combo = QComboBox()
+        self.aspect_combo.addItem("Recadrer au centre", ASPECT_MODE_CROP)
+        self.aspect_combo.addItem("Étirer", ASPECT_MODE_STRETCH)
+
+        size_mode_row.addWidget(self.size_mode_label)
+        size_mode_row.addWidget(self.size_mode_reference_radio)
+        size_mode_row.addWidget(self.size_mode_custom_radio)
+        size_mode_row.addWidget(self.aspect_label)
+        size_mode_row.addWidget(self.aspect_combo)
+
+        layout.addLayout(size_mode_row)
+
+        self.output_size_label = QLabel("")
+        self.output_size_label.setWordWrap(True)
+        layout.addWidget(self.output_size_label)
+
+        self.reference_problem_label = QLabel("")
+        self.reference_problem_label.setWordWrap(True)
+        self.reference_problem_label.setStyleSheet("font-weight:bold;")
+        self.reference_problem_label.setVisible(False)
+        layout.addWidget(self.reference_problem_label)
+
+        self.size_mode_reference_radio.clicked.connect(self._on_size_mode_clicked)
+        self.size_mode_custom_radio.clicked.connect(self._on_size_mode_clicked)
+        self.aspect_combo.currentIndexChanged.connect(self._refresh_size_controls)
+        self.width_spinbox.valueChanged.connect(self._refresh_size_controls)
+        self.height_spinbox.valueChanged.connect(self._refresh_size_controls)
+
+        self._refresh_size_controls()
+
         # Mission 108: checkpoint selection — common to both engines,
         # editable (same style as sampler_combo/scheduler_combo below).
         # Empty at construction and after every engine change (see
@@ -647,6 +749,12 @@ class InferencePage(QWidget):
 
         layout.addWidget(self.preview_label)
 
+        # Mission 187: the size actually read from the received file,
+        # and the gap with the size asked of the engine when there is one.
+        self.result_size_label = QLabel("")
+        self.result_size_label.setWordWrap(True)
+        layout.addWidget(self.result_size_label)
+
         validation_buttons = QHBoxLayout()
 
         self.accept_button = QPushButton("Accepter")
@@ -715,7 +823,27 @@ class InferencePage(QWidget):
         path (build_img2img_workflow() has no such parameters), so
         validating them there would only ever produce a confusing
         rejection for a field the generation about to run does not use.
+
+        Mission 187: with a reference, the reference is read again first
+        -- an unreadable one (or one that became unreadable since it was
+        selected) stops the generation with a clear message, whatever the
+        size choice. width/height are then checked only when the size
+        mode in force is "custom", the one case where they are used.
         """
+        if self._reference_image_path is not None:
+            self._read_reference_geometry()
+            self._refresh_size_controls()
+            if self._reference_size is None:
+                QMessageBox.warning(self, "Référence illisible", self._reference_error)
+                return False
+
+            if self._effective_size_mode() == SIZE_MODE_CUSTOM:
+                try:
+                    self._current_plan(self._reference_size)
+                except OutputSizeError as exc:
+                    QMessageBox.warning(self, "Résolution invalide", str(exc))
+                    return False
+
         if self._reference_image_path is None:
             width = self.width_spinbox.value()
             height = self.height_spinbox.value()
@@ -1029,6 +1157,18 @@ class InferencePage(QWidget):
         their own QMessageBox and leave the page untouched — callers
         must treat None as "already handled, nothing further to do".
         """
+        # Mission 187: with a reference, the output size plan is decided
+        # here, once, from the reference read afresh and the current size
+        # choices -- before anything else changes state, so a failure
+        # leaves the page exactly as it was. No plan without a reference.
+        size_plan = None
+        if self._reference_image_path:
+            try:
+                size_plan = self._current_plan(read_oriented_size(self._reference_image_path))
+            except (ReferenceImageError, OutputSizeError) as exc:
+                QMessageBox.warning(self, "Taille de sortie impossible", str(exc))
+                return None
+
         workspace_root = str(self._workspace_manager.current_workspace.root)
         output_directory = str(Path(workspace_root) / GENERATED_IMAGES_SUBFOLDER)
 
@@ -1185,6 +1325,7 @@ class InferencePage(QWidget):
             target_engine_key=target_engine_key,
             target_engine=target_engine,
             checkpoint_name=checkpoint_name,
+            size_plan=size_plan,
         )
 
     def _start_generation(self, prompt_text):
@@ -1383,6 +1524,7 @@ class InferencePage(QWidget):
             lora_strength=request.lora_strength,
             engine=request.target_engine,
             checkpoint_name=request.checkpoint_name,
+            size_plan=request.size_plan,
         )
         worker.moveToThread(thread)
 
@@ -1429,7 +1571,49 @@ class InferencePage(QWidget):
         # disabled: Accept/Reject/Regenerate is the only way forward
         # from here, avoiding two concurrent paths to start a new
         # generation.
+        #
+        # Mission 187: the received file is read before it can become a
+        # pending result. Its real size -- never the size asked for --
+        # is what gets recorded; a file that cannot be read is not a
+        # successful generation: it is reported, never offered to
+        # Accept, and the file itself is kept untouched for diagnosis.
+        try:
+            received_size = read_oriented_size(path)
+        except ReferenceImageError as exc:
+            self._on_generation_failed(
+                f"L'image reçue du moteur est illisible : {exc}\n\n"
+                "Elle n'a pas été enregistrée dans le projet et ne peut pas être acceptée. "
+                f"Le fichier reçu est conservé, sans modification, pour diagnostic :\n{path}"
+            )
+            return
+
+        if self._pending_result_metadata is not None:
+            self._pending_result_metadata.width, self._pending_result_metadata.height = received_size
+
         self._set_pending(path)
+        self._show_received_size(received_size)
+
+    def _show_received_size(self, received_size):
+        """
+        Mission 187: states the size read from the received file, and makes
+        any gap with the size asked of the engine visible (the recorded
+        width/height are always the received ones, never the request).
+        """
+        received_text = f"{received_size[0]} × {received_size[1]} px"
+        metadata = self._pending_result_metadata
+        requested = (
+            (metadata.requested_width, metadata.requested_height)
+            if metadata is not None
+            else (0, 0)
+        )
+
+        if requested != (0, 0) and requested != tuple(received_size):
+            self.result_size_label.setText(
+                f"Attention : taille obtenue {received_text} — taille prévue "
+                f"{requested[0]} × {requested[1]} px. La taille enregistrée est celle de l'image reçue."
+            )
+        else:
+            self.result_size_label.setText(f"Taille obtenue : {received_text}.")
 
     def _on_generation_failed(self, message):
 
@@ -1684,27 +1868,114 @@ class InferencePage(QWidget):
         self.remove_reference_button.setEnabled(True)
         self.reference_strength_slider.setEnabled(True)
         # Mission 096: width/height stop applying the moment a reference
-        # becomes active — build_img2img_workflow() derives the latent's
-        # dimensions from the reference image itself (see
-        # MISSION_096.md section 3/10). Values are left untouched (not
-        # reset), so they are immediately usable again unchanged if the
-        # reference is removed.
-        self.width_spinbox.setEnabled(False)
-        self.height_spinbox.setEnabled(False)
+        # becomes active in "reference size" mode. Values are left
+        # untouched (not reset), so they are immediately usable again
+        # unchanged if the reference is removed. Mission 187: a custom
+        # size re-enables them with a reference too -- see
+        # _refresh_size_controls(), which now owns that state.
+        self._read_reference_geometry()
+        self._refresh_size_controls()
 
     def _on_remove_reference_clicked(self):
         self._clear_reference_selection()
 
     def _clear_reference_selection(self):
         self._reference_image_path = None
+        self._reference_size = None
+        self._reference_error = ""
         self.reference_label.setText("Aucune référence sélectionnée")
         self.remove_reference_button.setEnabled(False)
         self.reference_strength_slider.setEnabled(False)
         self.reference_strength_slider.setValue(DEFAULT_REFERENCE_STRENGTH_PERCENT)
         # Mission 096: width/height apply again now that the txt2img
-        # path is back in effect.
-        self.width_spinbox.setEnabled(True)
-        self.height_spinbox.setEnabled(True)
+        # path is back in effect (Mission 187: through
+        # _refresh_size_controls()). The size mode and proportion choice
+        # are deliberately kept for the session, like width/height.
+        self._refresh_size_controls()
+
+    def _read_reference_geometry(self):
+        """
+        Mission 187: reads the selected reference's size after its EXIF
+        orientation, fully decoding it so an unreadable or corrupt file is
+        reported now rather than at generation time. An unreadable
+        reference blocks generation (see _validate_generation_parameters())
+        and no size choice can work around it.
+        """
+        try:
+            self._reference_size = read_oriented_size(self._reference_image_path)
+            self._reference_error = ""
+        except ReferenceImageError as exc:
+            self._reference_size = None
+            self._reference_error = (
+                f"Référence illisible : {exc} La génération est impossible tant que "
+                "cette image ne peut pas être lue ; choisir une taille personnalisée "
+                "n'y change rien."
+            )
+
+    def _effective_size_mode(self) -> str:
+        # A reference too small or too large for the "reference size"
+        # mode forces "custom" without forgetting the user's own choice.
+        if self._reference_size is not None and reference_mode_problems(*self._reference_size):
+            return SIZE_MODE_CUSTOM
+        return self._preferred_size_mode
+
+    def _current_plan(self, source_size) -> OutputSizePlan:
+        """The output size plan for the current widgets (may raise OutputSizeError)."""
+        return build_output_plan(
+            source_size,
+            self._effective_size_mode(),
+            self.aspect_combo.currentData(),
+            (self.width_spinbox.value(), self.height_spinbox.value()),
+        )
+
+    def _on_size_mode_clicked(self):
+        self._preferred_size_mode = (
+            SIZE_MODE_CUSTOM
+            if self.size_mode_custom_radio.isChecked()
+            else SIZE_MODE_REFERENCE
+        )
+        self._refresh_size_controls()
+
+    def _refresh_size_controls(self, *_args):
+        """
+        Mission 187: the single place that decides which size controls are
+        enabled and what the size lines say. Safe to call at any time: it
+        respects a generation in progress (controls stay frozen) and only
+        reads state, it never changes the user's choices.
+        """
+        has_reference = self._reference_image_path is not None
+        readable = has_reference and self._reference_size is not None
+        enabled = self._generation_controls_enabled
+        problems = reference_mode_problems(*self._reference_size) if readable else ()
+        custom = self._effective_size_mode() == SIZE_MODE_CUSTOM
+
+        (self.size_mode_custom_radio if custom else self.size_mode_reference_radio).setChecked(True)
+        self.size_mode_reference_radio.setEnabled(enabled and readable and not problems)
+        self.size_mode_custom_radio.setEnabled(enabled and readable)
+        self.aspect_combo.setEnabled(enabled and readable and custom)
+        self.width_spinbox.setEnabled(enabled and (not has_reference or (readable and custom)))
+        self.height_spinbox.setEnabled(enabled and (not has_reference or (readable and custom)))
+
+        problem_text = ""
+        if not has_reference:
+            output_text = (
+                f"Taille de sortie prévue : {self.width_spinbox.value()} × "
+                f"{self.height_spinbox.value()} — largeur et hauteur saisies."
+            )
+        elif not readable:
+            output_text = "Taille de sortie prévue : indéterminée (référence illisible)."
+            problem_text = self._reference_error
+        else:
+            if problems:
+                problem_text = describe_reference_problems(*self._reference_size)
+            try:
+                output_text = describe_plan(self._current_plan(self._reference_size))
+            except OutputSizeError as exc:
+                output_text = f"Taille de sortie prévue : indisponible — {exc}"
+
+        self.output_size_label.setText(output_text)
+        self.reference_problem_label.setText(problem_text)
+        self.reference_problem_label.setVisible(bool(problem_text))
 
     def _on_reference_strength_changed(self, value):
         self.reference_strength_value_label.setText(self._format_reference_strength(value))
@@ -1866,16 +2137,13 @@ class InferencePage(QWidget):
         self.remove_reference_button.setEnabled(enabled and self._reference_image_path is not None)
         self.reference_strength_slider.setEnabled(enabled and self._reference_image_path is not None)
 
-        # Mission 096: width/height are only ever meaningful on the
-        # txt2img path (no reference active) — same "enabled and
-        # reference state" conditional as remove_reference_button/
-        # reference_strength_slider above, but the opposite direction
-        # (enabled only when NO reference is active, not when one is;
-        # see also _apply_selected_reference()/_clear_reference_selection()
-        # below, which apply this same condition outside of a
-        # generation cycle).
-        self.width_spinbox.setEnabled(enabled and self._reference_image_path is None)
-        self.height_spinbox.setEnabled(enabled and self._reference_image_path is None)
+        # Mission 096: width/height are enabled when NO reference is
+        # active. Mission 187: also with a reference in "custom size"
+        # mode, together with the size mode and proportion controls --
+        # _refresh_size_controls() owns that whole state, here and
+        # outside of a generation cycle.
+        self._generation_controls_enabled = enabled
+        self._refresh_size_controls()
 
         # Mission 096: the remaining generation-parameter controls apply
         # identically on both the txt2img and img2img paths — simply
@@ -2226,6 +2494,7 @@ class InferencePage(QWidget):
         self._generation_workspace_root = None
         self._pending_result_metadata = None
         self.preview_label.clear()
+        self.result_size_label.setText("")
         self._set_validation_buttons_enabled(False)
 
         if delete_file and path is not None:

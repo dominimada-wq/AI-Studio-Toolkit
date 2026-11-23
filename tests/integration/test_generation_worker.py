@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 from PySide6.QtCore import QCoreApplication, QThread
 
+from src.engines.output_size_plan import plan_reference_mode
 from src.managers.generation_manager import GenerationError
 from src.ui.generation_worker import GenerationWorker
 
@@ -26,6 +27,7 @@ def _run_worker(
     lora_strength=None,
     engine=None,
     checkpoint_name=None,
+    size_plan=None,
     timeout_seconds=5.0,
 ):
     """
@@ -49,6 +51,7 @@ def _run_worker(
         lora_strength=lora_strength,
         engine=engine,
         checkpoint_name=checkpoint_name,
+        size_plan=size_plan,
     )
     worker.moveToThread(thread)
 
@@ -347,6 +350,37 @@ class GenerationWorkerEngineCheckpointTest(unittest.TestCase):
         _, kwargs = manager.generate.call_args
         self.assertNotIn("engine", kwargs)
         self.assertNotIn("checkpoint_name", kwargs)
+
+    def test_size_plan_given_at_construction_is_forwarded_to_generate_as_is(self):
+        manager = MagicMock()
+        manager.generate.return_value = "/tmp/out/image.png"
+        plan = plan_reference_mode(941, 1672)
+
+        results = _run_worker(manager, reference_images=["/tmp/ref.png"], size_plan=plan)
+
+        self.assertEqual(results.get("path"), "/tmp/out/image.png")
+        _, kwargs = manager.generate.call_args
+        self.assertIs(kwargs["size_plan"], plan)
+
+    def test_no_size_plan_omits_the_keyword(self):
+        manager = MagicMock()
+        manager.generate.return_value = "/tmp/out/image.png"
+
+        _run_worker(manager)
+
+        _, kwargs = manager.generate.call_args
+        self.assertNotIn("size_plan", kwargs)
+
+    def test_a_failing_plan_check_is_reported_as_a_failure_not_a_crash(self):
+        manager = MagicMock()
+        manager.generate.side_effect = GenerationError("L'image de référence a changé")
+
+        results = _run_worker(
+            manager, reference_images=["/tmp/ref.png"], size_plan=plan_reference_mode(941, 1672)
+        )
+
+        self.assertIn("a changé", results.get("error", ""))
+        self.assertNotIn("path", results)
 
 
 if __name__ == "__main__":

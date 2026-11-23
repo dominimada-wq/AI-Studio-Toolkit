@@ -41,6 +41,7 @@ class GenerationWorker(QObject):
         lora_strength=None,
         engine=None,
         checkpoint_name=None,
+        size_plan=None,
     ):
         super().__init__()
         self._generation_manager = generation_manager
@@ -93,6 +94,10 @@ class GenerationWorker(QObject):
         # which concrete engine type it is.
         self._engine = engine
         self._checkpoint_name = checkpoint_name
+        # Mission 187: an immutable plan (frozen dataclass) decided once by
+        # InferencePage for a generation with a reference; None otherwise
+        # and then never forwarded, so the historical call is unchanged.
+        self._size_plan = size_plan
 
     def run(self) -> None:
         try:
@@ -121,6 +126,8 @@ class GenerationWorker(QObject):
                 kwargs["engine"] = self._engine
             if self._checkpoint_name is not None:
                 kwargs["checkpoint_name"] = self._checkpoint_name
+            if self._size_plan is not None:
+                kwargs["size_plan"] = self._size_plan
 
             path = self._generation_manager.generate(
                 self._prompt_text,
