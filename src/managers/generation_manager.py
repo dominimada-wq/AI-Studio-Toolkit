@@ -58,6 +58,8 @@ from src.engines.comfyui_engine import (
 )
 from src.engines.diagnostic_errors import DIAGNOSTIC_PROTOCOL_ERRORS, describe_protocol_error
 from src.engines.forge_engine import ForgeEngineError
+from src.engines.output_size_plan import OutputSizePlan
+from src.engines.reference_image import ReferenceImageError, read_oriented_size
 
 # Mission 056: the only reference role with a real generation mechanism
 # today — build_img2img_workflow() (Mission 023), unchanged. Deliberately
@@ -143,6 +145,7 @@ class GenerationManager:
         lora_strength: Optional[float] = None,
         engine: Optional[object] = None,
         checkpoint_name: Optional[str] = None,
+        size_plan: Optional[OutputSizePlan] = None,
     ) -> str:
         """
         Blocking call — delegates to the target engine's own
@@ -249,6 +252,18 @@ class GenerationManager:
         build_txt2img_workflow()/build_img2img_workflow()'s own internal
         random.randint() fallback, unchanged. This method never imports
         random itself.
+
+        size_plan (Mission 187) is the output size plan decided by the
+        caller for a generation WITH a reference (see
+        src/engines/output_size_plan.py). It is only forwarded to the
+        engine as the size_plan keyword when given -- omitting it keeps
+        the exact historical call. Before anything is uploaded or sent,
+        the reference file is read again and must still have the size the
+        plan was made for: a reference replaced or damaged since the plan
+        was computed raises GenerationError instead of generating
+        something different from what the user was shown. A plan without
+        a reference is refused, never silently ignored. width/height keep
+        their txt2img-only meaning.
         """
 
         if not prompt_text or not prompt_text.strip():
@@ -274,6 +289,23 @@ class GenerationManager:
                     f"(only {REFERENCE_ROLE_POSE_COMPOSITION!r} is supported)"
                 )
 
+        if size_plan is not None:
+            if reference_path is None:
+                raise GenerationError(
+                    "An output size plan was given without a reference image"
+                )
+            try:
+                current_size = read_oriented_size(reference_path)
+            except ReferenceImageError as error:
+                raise GenerationError(str(error)) from error
+            if current_size != (size_plan.source_width, size_plan.source_height):
+                raise GenerationError(
+                    f"L'image de référence a changé depuis la sélection "
+                    f"({current_size[0]} × {current_size[1]} px au lieu de "
+                    f"{size_plan.source_width} × {size_plan.source_height} px) : "
+                    "sélectionnez-la à nouveau."
+                )
+
         if self._busy:
             raise GenerationError("A generation is already in progress")
 
@@ -290,6 +322,8 @@ class GenerationManager:
                 reference_image = target_engine.upload_image(reference_path)
                 if reference_strength is not None:
                     extra_kwargs["denoise"] = reference_strength
+                if size_plan is not None:
+                    extra_kwargs["size_plan"] = size_plan
 
             return target_engine.generate_image(
                 prompt_text,

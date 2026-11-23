@@ -8,13 +8,22 @@ QApplication and never become a QObject unless a real architectural
 necessity demonstrates otherwise).
 """
 
+import base64
+import hashlib
 import inspect
+import io
+import json
+import shutil
+import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
+
+from PIL import Image
 
 from src.engines.comfyui_engine import ComfyUIEngineError
 from src.engines.forge_engine import ForgeEngine, ForgeEngineError
+from src.engines.output_size_plan import plan_custom_size, plan_reference_mode
 from src.managers.generation_manager import (
     REFERENCE_ROLE_POSE_COMPOSITION,
     GenerationError,
@@ -1061,6 +1070,173 @@ class GenerationManagerReferenceStrengthEngineAgnosticismTest(unittest.TestCase)
         source = Path(inspect.getfile(GenerationManager)).read_text(encoding="utf-8")
         self.assertNotIn("isinstance(target_engine", source)
         self.assertNotIn("isinstance(engine", source)
+
+
+class GenerationManagerSizePlanTest(unittest.TestCase):
+    """
+    Mission 187: the output size plan is forwarded to the engine only when
+    given, only with a reference, and only if the reference file still has
+    the size the plan was made for; the original reference file is never
+    touched.
+    """
+
+    def setUp(self):
+        self.tmp_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp_dir, ignore_errors=True)
+        self.reference_path = self.tmp_dir / "reference.png"
+        Image.new("RGB", (941, 1672), (10, 20, 30)).save(self.reference_path)
+        self.engine = MagicMock()
+        self.engine.upload_image.return_value = {"name": "ref.png", "subfolder": "", "type": "input"}
+        self.engine.generate_image.return_value = "/tmp/out/image.png"
+        self.manager = GenerationManager(self.engine, checkpoint_name="some-checkpoint.safetensors")
+
+    def _generate(self, **kwargs):
+        return self.manager.generate(
+            "a fox", "/tmp/out", reference_images=[str(self.reference_path)], **kwargs
+        )
+
+    def test_the_plan_is_forwarded_to_the_engine_as_is(self):
+        plan = plan_reference_mode(941, 1672)
+
+        self._generate(size_plan=plan)
+
+        _, kwargs = self.engine.generate_image.call_args
+        self.assertIs(kwargs["size_plan"], plan)
+
+    def test_without_a_plan_the_engine_call_has_no_size_plan_keyword(self):
+        self._generate()
+
+        _, kwargs = self.engine.generate_image.call_args
+        self.assertNotIn("size_plan", kwargs)
+
+    def test_a_custom_plan_is_forwarded_with_its_modes(self):
+        plan = plan_custom_size(941, 1672, 832, 1216, "stretch")
+
+        self._generate(size_plan=plan)
+
+        _, kwargs = self.engine.generate_image.call_args
+        self.assertEqual(kwargs["size_plan"].aspect_mode, "stretch")
+        self.assertEqual(
+            (kwargs["size_plan"].output_width, kwargs["size_plan"].output_height), (832, 1216)
+        )
+
+    def test_a_plan_without_a_reference_is_refused_and_nothing_is_sent(self):
+        with self.assertRaises(GenerationError):
+            self.manager.generate("a fox", "/tmp/out", size_plan=plan_reference_mode(941, 1672))
+
+        self.engine.upload_image.assert_not_called()
+        self.engine.generate_image.assert_not_called()
+        self.assertFalse(self.manager.busy)
+
+    def test_a_reference_changed_since_the_plan_is_refused_before_the_upload(self):
+        plan = plan_reference_mode(941, 1672)
+        Image.new("RGB", (941, 1680), (10, 20, 30)).save(self.reference_path)
+
+        with self.assertRaises(GenerationError) as caught:
+            self._generate(size_plan=plan)
+
+        self.assertIn("a changé", str(caught.exception))
+        self.engine.upload_image.assert_not_called()
+        self.engine.generate_image.assert_not_called()
+        self.assertFalse(self.manager.busy)
+
+    def test_an_unreadable_reference_is_a_clear_error_before_the_upload(self):
+        plan = plan_reference_mode(941, 1672)
+        self.reference_path.write_bytes(b"not an image")
+
+        with self.assertRaises(GenerationError) as caught:
+            self._generate(size_plan=plan)
+
+        self.assertIn("reference.png", str(caught.exception))
+        self.engine.upload_image.assert_not_called()
+        self.assertFalse(self.manager.busy)
+
+    def test_a_missing_reference_is_a_clear_error_before_the_upload(self):
+        plan = plan_reference_mode(941, 1672)
+        self.reference_path.unlink()
+
+        with self.assertRaises(GenerationError):
+            self._generate(size_plan=plan)
+
+        self.engine.upload_image.assert_not_called()
+
+    def test_the_reference_orientation_is_part_of_the_size_check(self):
+        # A 941 x 1672 picture stored as 1672 x 941 with orientation 6 is a
+        # 941 x 1672 reference once oriented -- the size the plan holds.
+        stored = Image.new("RGB", (1672, 941), (10, 20, 30))
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        stored.save(self.reference_path, exif=exif)
+
+        self._generate(size_plan=plan_reference_mode(941, 1672))
+
+        self.engine.generate_image.assert_called_once()
+
+    def test_the_original_reference_file_is_never_modified(self):
+        before = (
+            hashlib.sha256(self.reference_path.read_bytes()).hexdigest(),
+            self.reference_path.stat().st_mtime_ns,
+        )
+
+        self._generate(size_plan=plan_reference_mode(941, 1672))
+
+        after = (
+            hashlib.sha256(self.reference_path.read_bytes()).hexdigest(),
+            self.reference_path.stat().st_mtime_ns,
+        )
+        self.assertEqual(after, before)
+        self.assertEqual([p.name for p in self.tmp_dir.iterdir()], ["reference.png"])
+
+    def test_a_failing_plan_check_does_not_leave_the_manager_busy(self):
+        plan = plan_reference_mode(941, 1672)
+        Image.new("RGB", (100, 100)).save(self.reference_path)
+
+        with self.assertRaises(GenerationError):
+            self._generate(size_plan=plan)
+
+        # A normal generation is possible right afterwards.
+        self.engine.generate_image.return_value = "/tmp/out/image.png"
+        self.assertEqual(
+            self.manager.generate("a fox", "/tmp/out"), "/tmp/out/image.png"
+        )
+
+    @patch("urllib.request.urlopen")
+    def test_with_a_real_forge_engine_the_reference_size_reaches_the_payload(self, mock_urlopen):
+        mock_urlopen.return_value = _ManagerFakeResponse(
+            json.dumps({"images": [base64.b64encode(b"output-bytes").decode("ascii")]}).encode("utf-8")
+        )
+        out_dir = self.tmp_dir / "out"
+        out_dir.mkdir()
+        manager = GenerationManager(MagicMock())
+
+        manager.generate(
+            "a fox",
+            str(out_dir),
+            reference_images=[str(self.reference_path)],
+            width=512,
+            height=512,
+            engine=ForgeEngine(),
+            size_plan=plan_reference_mode(941, 1672),
+        )
+
+        payload = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
+        self.assertEqual((payload["width"], payload["height"]), (936, 1672))
+        sent = Image.open(io.BytesIO(base64.b64decode(payload["init_images"][0])))
+        self.assertEqual(sent.size, (936, 1672))
+
+
+class _ManagerFakeResponse:
+    def __init__(self, body: bytes):
+        self._body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def read(self):
+        return self._body
 
 
 if __name__ == "__main__":
