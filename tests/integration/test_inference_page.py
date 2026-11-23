@@ -4824,7 +4824,8 @@ class InferencePageOutputSizeTest(unittest.TestCase):
 
         text = self.page.output_size_label.text()
         self.assertIn("Taille de sortie prévue : 936 × 1672", text)
-        self.assertIn("recadrée de 5 px en largeur (2 à gauche, 3 à droite)", text)
+        self.assertIn("recadrage au multiple de 8", text)
+        self.assertIn("5 px retirés en largeur (2 à gauche, 3 à droite)", text)
         self.assertNotIn("arrondi", text)
         self.assertNotIn("redimensionn", text)
 

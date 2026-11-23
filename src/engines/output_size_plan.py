@@ -237,15 +237,19 @@ def _crop_text(plan: OutputSizePlan) -> str:
     removed_height = plan.crop_top + plan.crop_bottom
     if removed_width:
         parts.append(
-            f"{removed_width} px en largeur "
+            f"{removed_width} px {_removed(removed_width)} en largeur "
             f"({plan.crop_left} à gauche, {plan.crop_right} à droite)"
         )
     if removed_height:
         parts.append(
-            f"{removed_height} px en hauteur "
+            f"{removed_height} px {_removed(removed_height)} en hauteur "
             f"({plan.crop_top} en haut, {plan.crop_bottom} en bas)"
         )
-    return " et de ".join(parts)
+    return " et ".join(parts)
+
+
+def _removed(count: int) -> str:
+    return "retiré" if count == 1 else "retirés"
 
 
 def describe_plan(plan: OutputSizePlan) -> str:
@@ -260,10 +264,13 @@ def describe_plan(plan: OutputSizePlan) -> str:
 
     if plan.size_mode == SIZE_MODE_REFERENCE:
         if not plan.needs_pure_crop:
-            return f"{head} — taille de la référence ({source}), sans recadrage."
+            return (
+                f"{head} — taille de la référence ({source}), déjà multiple de 8, "
+                "sans recadrage."
+            )
         return (
-            f"{head} — référence {source} recadrée de {_crop_text(plan)}, "
-            "sans rééchantillonnage."
+            f"{head} — référence {source}, recadrage au multiple de 8 : "
+            f"{_crop_text(plan)}, sans rééchantillonnage."
         )
 
     if plan.is_same_size_as_source:

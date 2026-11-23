@@ -204,21 +204,24 @@ class PlanDescriptionTest(unittest.TestCase):
         text = describe_plan(plan_reference_mode(941, 1672))
 
         self.assertIn("Taille de sortie prévue : 936 × 1672", text)
-        self.assertIn("recadrée de 5 px en largeur (2 à gauche, 3 à droite)", text)
+        self.assertIn("recadrage au multiple de 8", text)
+        self.assertIn("5 px retirés en largeur (2 à gauche, 3 à droite)", text)
         self.assertIn("sans rééchantillonnage", text)
-        for forbidden in ("arrondi", "redimensionn", "réduite", "agrandie"):
+        for forbidden in ("arrondi", "redimensionn", "réduite", "agrandie", "recadrée de"):
             self.assertNotIn(forbidden, text)
 
     def test_both_axes_crop_text_names_both(self):
         text = describe_plan(plan_reference_mode(941, 1673))
 
-        self.assertIn("5 px en largeur (2 à gauche, 3 à droite)", text)
-        self.assertIn("1 px en hauteur (0 en haut, 1 en bas)", text)
+        self.assertIn("recadrage au multiple de 8", text)
+        self.assertIn("5 px retirés en largeur (2 à gauche, 3 à droite)", text)
+        self.assertIn("1 px retiré en hauteur (0 en haut, 1 en bas)", text)
 
     def test_aligned_reference_text_states_no_crop(self):
         text = describe_plan(plan_reference_mode(1024, 1536))
 
         self.assertIn("1024 × 1536", text)
+        self.assertIn("déjà multiple de 8", text)
         self.assertIn("sans recadrage", text)
 
     def test_custom_crop_text_states_the_share_removed_and_the_scale(self):
