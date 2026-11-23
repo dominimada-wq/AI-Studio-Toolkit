@@ -47,6 +47,17 @@ def _wait_until(predicate, timeout: float = 5.0) -> bool:
     return predicate()
 
 
+def _write_real_png(path, width: int = 64, height: int = 64) -> None:
+    """
+    A genuine, readable image: a received file that cannot be read is
+    reported as an error (never offered as a successful result), so a
+    scenario about a generation that succeeds must produce a real one.
+    """
+    from PIL import Image as PILImage
+
+    PILImage.new("RGB", (width, height), (120, 80, 200)).save(str(path), format="PNG")
+
+
 def _controlled_generate(output_path, started_evt, release_evt, timeout: float = 30.0):
     """
     Mission 085: a GenerationManager.generate() replacement whose start
@@ -58,7 +69,7 @@ def _controlled_generate(output_path, started_evt, release_evt, timeout: float =
         started_evt.set()
         if not release_evt.wait(timeout=timeout):
             raise RuntimeError("release_evt never set - test harness bug")
-        Path(output_path).write_bytes(b"controlled-generated-bytes")
+        _write_real_png(output_path)
         return str(output_path)
     return _generate
 
