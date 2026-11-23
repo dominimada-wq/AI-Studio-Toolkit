@@ -1,0 +1,40 @@
+{
+  "base_commit": "bca5cfc6a3ea49c70614366bed70a442a9ecbc86",
+  "sources": {
+    "CHANGELOG.md": {
+      "bytes": 135388,
+      "sha256": "9f87876977022ac53390811ef120252764f67d7356e7737707fcfdbecc7de727",
+      "lines": 431
+    }
+  },
+  "role": "Manifeste de référence de l'archivage de l'entrée de la Mission 177, réalisé par la Mission 187 : immuable ; un archivage ultérieur crée son propre manifeste. Il complète sans les modifier le manifeste de la Mission 183 (docs/archive/MANIFEST.json) et ceux des Missions 184, 185 et 186 (docs/archive/MANIFEST_M174.json, docs/archive/MANIFEST_M175.json, docs/archive/MANIFEST_M176.json).",
+  "exactness": "La source est le blob Git de CHANGELOG.md au commit de base (fins de ligne LF). L'entrée archivée est dite exacte lorsque ses octets sont identiques à la tranche indiquée de cette source.",
+  "files": [
+    {
+      "kind": "changelog_archive_block",
+      "file": "docs/archive/changelog/CHANGELOG_M177-M177.md",
+      "bytes": 12317,
+      "sha256": "2d905841cec896087cfef909cf09d1feee53de5e032cbac51ab9ab67130289c0",
+      "entries": [
+        177
+      ],
+      "note": "En-tête d'archive et Sommaire de la mission 177 ajoutés (le Sommaire reprend les lignes 240 à 243 du CHANGELOG.md de base) ; l'entrée suit à l'identique."
+    }
+  ],
+  "changelog_entries": [
+    {
+      "mission": 177,
+      "heading": "## v0.2-mission177 — 2026-10-15 (close administrativement et publiée avec réserves ; suite complète non validée ; plantage non résolu ; réserves techniques ouvertes)",
+      "date": "2026-10-15",
+      "file": "docs/archive/changelog/CHANGELOG_M177-M177.md",
+      "source_file": "CHANGELOG.md",
+      "source_lines": [
+        415,
+        431
+      ],
+      "archive_first_line": 14,
+      "bytes": 10785,
+      "sha256": "77ca3a159b45b40159ed3882b2133cf24d24823d91a3ec5f667c768f02d2316d"
+    }
+  ]
+}
