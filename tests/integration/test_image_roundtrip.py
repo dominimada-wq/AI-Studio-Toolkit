@@ -437,5 +437,111 @@ class GenerationMetadataRoundTripTest(unittest.TestCase):
         self.assertEqual(loaded_b.references[0].path, "a.png")
 
 
+class GenerationMetadataOutputSizeFieldsTest(unittest.TestCase):
+    """
+    size_mode / aspect_mode / requested_width / requested_height: the size
+    choices kept with a generated image. Additive fields with a "not
+    recorded" default, read defensively from any older or hand-edited data.
+    """
+
+    def test_defaults_mean_not_recorded(self):
+        metadata = GenerationMetadata()
+        self.assertEqual(metadata.size_mode, "")
+        self.assertEqual(metadata.aspect_mode, "")
+        self.assertEqual(metadata.requested_width, 0)
+        self.assertEqual(metadata.requested_height, 0)
+
+    def test_four_fields_are_written_by_to_dict(self):
+        data = GenerationMetadata().to_dict()
+        self.assertEqual(data["size_mode"], "")
+        self.assertEqual(data["aspect_mode"], "")
+        self.assertEqual(data["requested_width"], 0)
+        self.assertEqual(data["requested_height"], 0)
+
+    def test_roundtrip_for_each_documented_combination(self):
+        combinations = (
+            # no reference: nothing to choose, the size asked of the fields
+            ("", "", 832, 1216),
+            # reference size mode: no aspect choice applies
+            ("reference", "", 936, 1672),
+            # custom size, both proportion modes
+            ("custom", "crop", 832, 1216),
+            ("custom", "stretch", 512, 512),
+        )
+        for size_mode, aspect_mode, requested_width, requested_height in combinations:
+            with self.subTest(size_mode=size_mode, aspect_mode=aspect_mode):
+                original = GenerationMetadata(
+                    engine="forge",
+                    width=requested_width,
+                    height=requested_height,
+                    size_mode=size_mode,
+                    aspect_mode=aspect_mode,
+                    requested_width=requested_width,
+                    requested_height=requested_height,
+                )
+                restored = GenerationMetadata.from_dict(original.to_dict())
+                self.assertEqual(original, restored)
+
+    def test_received_size_and_requested_size_can_differ_and_both_survive(self):
+        original = GenerationMetadata(
+            width=940, height=1672, requested_width=936, requested_height=1672,
+            size_mode="custom", aspect_mode="crop",
+        )
+        restored = GenerationMetadata.from_dict(original.to_dict())
+        self.assertEqual((restored.width, restored.height), (940, 1672))
+        self.assertEqual((restored.requested_width, restored.requested_height), (936, 1672))
+
+    def test_legacy_metadata_without_the_new_keys_reads_with_defaults(self):
+        # An image recorded before these fields existed: width/height keep
+        # whatever was stored, the four new fields mean "not recorded".
+        legacy = {
+            "engine": "comfyui",
+            "prompt": "a portrait",
+            "width": 512,
+            "height": 512,
+            "references": [{"path": "ref.png", "role": "pose_composition"}],
+            "reference_strength": 0.75,
+        }
+        restored = GenerationMetadata.from_dict(legacy)
+        self.assertEqual((restored.width, restored.height), (512, 512))
+        self.assertEqual(restored.size_mode, "")
+        self.assertEqual(restored.aspect_mode, "")
+        self.assertEqual((restored.requested_width, restored.requested_height), (0, 0))
+
+        # Nothing is rewritten retroactively: width/height stay 512x512.
+        self.assertEqual(restored.to_dict()["width"], 512)
+
+    def test_invalid_values_fall_back_to_not_recorded(self):
+        for bad_mode in (None, 42, ["reference"], {"a": 1}, "REFERENCE", "scale", True):
+            restored = GenerationMetadata.from_dict(
+                {"size_mode": bad_mode, "aspect_mode": bad_mode}
+            )
+            self.assertEqual(restored.size_mode, "", bad_mode)
+            self.assertEqual(restored.aspect_mode, "", bad_mode)
+
+        for bad_size in (None, "936", 9.5, -8, True, [936], {"w": 1}):
+            restored = GenerationMetadata.from_dict(
+                {"requested_width": bad_size, "requested_height": bad_size}
+            )
+            self.assertEqual(restored.requested_width, 0, bad_size)
+            self.assertEqual(restored.requested_height, 0, bad_size)
+
+    def test_size_mode_and_aspect_mode_are_validated_independently(self):
+        # "crop" is not a size mode, "custom" is not an aspect mode.
+        restored = GenerationMetadata.from_dict({"size_mode": "crop", "aspect_mode": "custom"})
+        self.assertEqual(restored.size_mode, "")
+        self.assertEqual(restored.aspect_mode, "")
+
+    def test_image_with_output_size_fields_roundtrip(self):
+        metadata = GenerationMetadata(
+            engine="comfyui", width=936, height=1672, size_mode="reference",
+            requested_width=936, requested_height=1672,
+        )
+        original = Image(image_id="i1", file_path="cat.png", generation_metadata=metadata)
+        restored = Image.from_dict(original.to_dict())
+        self.assertEqual(original, restored)
+        self.assertEqual(restored.generation_metadata.size_mode, "reference")
+
+
 if __name__ == "__main__":
     unittest.main()

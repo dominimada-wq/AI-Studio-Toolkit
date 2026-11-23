@@ -1818,6 +1818,46 @@ class WorkspaceManagerAddImagesCopyTest(unittest.TestCase):
         image = self.manager.current_workspace.images[0]
         self.assertIs(image.generation_metadata, metadata)
 
+    def test_output_size_fields_survive_save_close_and_reopen_in_a_temporary_project(self):
+        source = self._external("generated.png")
+        metadata = GenerationMetadata(
+            engine="forge", width=936, height=1672,
+            size_mode="custom", aspect_mode="stretch",
+            requested_width=936, requested_height=1672,
+        )
+        self.manager.add_images([source], generation_metadata_by_path={source: metadata})
+        self.manager.close()
+
+        reopened = WorkspaceManager(event_bus=EventBus())
+        reopened.open(self.folder)
+        restored = reopened.current_workspace.images[0].generation_metadata
+
+        self.assertEqual((restored.width, restored.height), (936, 1672))
+        self.assertEqual(restored.size_mode, "custom")
+        self.assertEqual(restored.aspect_mode, "stretch")
+        self.assertEqual((restored.requested_width, restored.requested_height), (936, 1672))
+
+    def test_legacy_project_json_generation_metadata_reads_with_size_defaults_and_is_not_rewritten(self):
+        data = self.manager.current_workspace.to_dict()
+        data["images"] = [{
+            "image_id": "legacy-1",
+            "file_path": "legacy.png",
+            "generation_metadata": {
+                "engine": "comfyui", "width": 512, "height": 512,
+                "references": [{"path": "ref.png", "role": "pose_composition"}],
+            },
+        }]
+        WorkspaceStorage.save(self.folder, data)
+
+        reopened = WorkspaceManager(event_bus=EventBus())
+        restored = reopened.open(self.folder).images[0].generation_metadata
+
+        # width/height are read back exactly as stored, never corrected.
+        self.assertEqual((restored.width, restored.height), (512, 512))
+        self.assertEqual(restored.size_mode, "")
+        self.assertEqual(restored.aspect_mode, "")
+        self.assertEqual((restored.requested_width, restored.requested_height), (0, 0))
+
     def test_add_images_generation_metadata_by_path_multiple_images_stay_independent(self):
         first_source = self._external("first.png")
         second_source = self._external("second.png")
