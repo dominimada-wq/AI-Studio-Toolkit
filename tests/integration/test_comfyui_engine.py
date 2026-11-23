@@ -28,6 +28,7 @@ from src.engines.comfyui_engine import (
     build_img2img_workflow,
     build_txt2img_workflow,
 )
+from src.engines.output_size_plan import plan_custom_size, plan_reference_mode
 
 # download_output() names the local file itself: a random hexadecimal
 # identifier plus an extension taken from the bytes' signature (png when
@@ -1888,6 +1889,87 @@ class ComfyUIEngineGenerateImageParametersTest(unittest.TestCase):
         self.assertEqual(ksampler_inputs["sampler_name"], "euler")
         self.assertEqual(ksampler_inputs["scheduler"], "normal")
         self.assertEqual(workflow["7"]["inputs"]["text"], "text, watermark")
+
+
+class ComfyUIEngineOutputSizePlanTest(unittest.TestCase):
+    """
+    Mission 187: generate_image(size_plan=...) -- a custom plan adds the
+    resize node before the VAE encoding, a reference-size plan (or none)
+    leaves the graph untouched, width/height stay txt2img-only.
+    """
+
+    def setUp(self):
+        self.engine = ComfyUIEngine()
+        self.tmp_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp_dir, ignore_errors=True)
+        self.reference_image = {"name": "portrait.png", "subfolder": "", "type": "input"}
+
+    _mock_three_responses = staticmethod(
+        ComfyUIEngineGenerateImageParametersTest._mock_three_responses
+    )
+    _submitted_workflow = ComfyUIEngineGenerateImageParametersTest._submitted_workflow
+
+    def _generate(self, mock_urlopen, **kwargs):
+        mock_urlopen.reset_mock()
+        self._mock_three_responses(mock_urlopen)
+        self.engine.generate_image(
+            "a fox", self.tmp_dir, reference_image=self.reference_image, seed=1, **kwargs
+        )
+        return self._submitted_workflow(mock_urlopen)
+
+    @patch("urllib.request.urlopen")
+    def test_custom_crop_plan_inserts_the_resize_node_with_the_plan_size(self, mock_urlopen):
+        plan = plan_custom_size(941, 1672, 832, 1216, "crop")
+
+        workflow = self._generate(mock_urlopen, size_plan=plan)
+
+        self.assertEqual(workflow["12"]["class_type"], "ImageScale")
+        self.assertEqual(workflow["12"]["inputs"]["width"], 832)
+        self.assertEqual(workflow["12"]["inputs"]["height"], 1216)
+        self.assertEqual(workflow["12"]["inputs"]["crop"], "center")
+        self.assertEqual(workflow["12"]["inputs"]["image"], ["10", 0])
+        self.assertEqual(workflow["5"]["inputs"]["pixels"], ["12", 0])
+
+    @patch("urllib.request.urlopen")
+    def test_custom_stretch_plan_disables_the_crop(self, mock_urlopen):
+        plan = plan_custom_size(941, 1672, 512, 512, "stretch")
+
+        workflow = self._generate(mock_urlopen, size_plan=plan)
+
+        self.assertEqual(workflow["12"]["inputs"]["crop"], "disabled")
+
+    @patch("urllib.request.urlopen")
+    def test_reference_size_plan_leaves_the_graph_exactly_as_without_a_plan(self, mock_urlopen):
+        without_plan = self._generate(mock_urlopen)
+        with_plan = self._generate(mock_urlopen, size_plan=plan_reference_mode(941, 1672))
+
+        self.assertEqual(with_plan, without_plan)
+        self.assertNotIn("12", with_plan)
+        # The crop to a multiple of 8 is the VAE encoder's own, not a node.
+        self.assertEqual(with_plan["5"]["inputs"]["pixels"], ["10", 0])
+
+    @patch("urllib.request.urlopen")
+    def test_width_and_height_arguments_still_never_reach_the_img2img_graph(self, mock_urlopen):
+        plan = plan_custom_size(941, 1672, 832, 1216, "crop")
+
+        workflow = self._generate(mock_urlopen, size_plan=plan, width=640, height=640)
+
+        self.assertEqual(workflow["12"]["inputs"]["width"], 832)
+        self.assertEqual(workflow["12"]["inputs"]["height"], 1216)
+        self.assertNotIn("width", workflow["5"]["inputs"])
+
+    @patch("urllib.request.urlopen")
+    def test_a_plan_without_a_reference_is_ignored_by_the_txt2img_path(self, mock_urlopen):
+        self._mock_three_responses(mock_urlopen)
+
+        self.engine.generate_image(
+            "a fox", self.tmp_dir, width=768, height=1024,
+            size_plan=plan_custom_size(941, 1672, 512, 512, "crop"),
+        )
+
+        workflow = self._submitted_workflow(mock_urlopen)
+        self.assertEqual(workflow["5"]["inputs"], {"batch_size": 1, "height": 1024, "width": 768})
+        self.assertNotIn("12", workflow)
 
 
 if __name__ == "__main__":

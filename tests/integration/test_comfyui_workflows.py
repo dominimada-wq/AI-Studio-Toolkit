@@ -625,5 +625,140 @@ class Img2ImgGenerationParametersTest(unittest.TestCase):
         self.assertEqual(workflow["3"]["inputs"]["denoise"], 0.4)
 
 
+class Img2ImgResizeBeforeEncodingTest(unittest.TestCase):
+    """
+    Mission 187: a custom output size with a reference inserts a native
+    ImageScale node between LoadImage and VAEEncode, so the reference is
+    adapted BEFORE the VAE encoding; without it the graph is exactly the
+    one built before the parameters existed.
+    """
+
+    def setUp(self):
+        self.reference_image = {"name": "portrait.png", "subfolder": "", "type": "input"}
+
+    # The graph as it was built before resize_* existed, written out in
+    # full so a silent change to the default graph cannot go unnoticed.
+    PRE_EXISTING_GRAPH = {
+        "3": {
+            "class_type": "KSampler",
+            "inputs": {
+                "cfg": 8, "denoise": 0.75, "latent_image": ["5", 0], "model": ["4", 0],
+                "negative": ["7", 0], "positive": ["6", 0], "sampler_name": "euler",
+                "scheduler": "normal", "seed": 7, "steps": 20,
+            },
+        },
+        "4": {"class_type": "CheckpointLoaderSimple",
+              "inputs": {"ckpt_name": "v1-5-pruned-emaonly.safetensors"}},
+        "5": {"class_type": "VAEEncode", "inputs": {"pixels": ["10", 0], "vae": ["4", 2]}},
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["4", 1], "text": "a red fox"}},
+        "7": {"class_type": "CLIPTextEncode",
+              "inputs": {"clip": ["4", 1], "text": "text, watermark"}},
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
+        "9": {"class_type": "SaveImage",
+              "inputs": {"filename_prefix": "AIStudioToolkit", "images": ["8", 0]}},
+        "10": {"class_type": "LoadImage", "inputs": {"image": "portrait.png"}},
+    }
+
+    def _build(self, **kwargs):
+        return build_img2img_workflow("a red fox", self.reference_image, seed=7, **kwargs)
+
+    def test_without_resize_the_graph_is_exactly_the_pre_existing_one(self):
+        self.assertEqual(self._build(), self.PRE_EXISTING_GRAPH)
+
+    def test_resize_none_is_the_same_as_not_passing_it(self):
+        self.assertEqual(
+            self._build(resize_width=None, resize_height=None, resize_aspect="stretch"),
+            self.PRE_EXISTING_GRAPH,
+        )
+
+    def test_custom_crop_inserts_imagescale_between_loadimage_and_vaeencode(self):
+        workflow = self._build(resize_width=832, resize_height=1216, resize_aspect="crop")
+
+        self.assertEqual(
+            workflow["12"],
+            {
+                "class_type": "ImageScale",
+                "inputs": {
+                    "image": ["10", 0],
+                    "upscale_method": "lanczos",
+                    "width": 832,
+                    "height": 1216,
+                    "crop": "center",
+                },
+            },
+        )
+        # The encoder now reads the SCALED image, never the raw reference.
+        self.assertEqual(workflow["5"]["inputs"], {"pixels": ["12", 0], "vae": ["4", 2]})
+        self.assertEqual(workflow["10"], self.PRE_EXISTING_GRAPH["10"])
+
+    def test_stretch_disables_the_crop(self):
+        workflow = self._build(resize_width=512, resize_height=512, resize_aspect="stretch")
+
+        self.assertEqual(workflow["12"]["inputs"]["crop"], "disabled")
+
+    def test_the_only_path_from_loadimage_to_the_encoder_goes_through_imagescale(self):
+        workflow = self._build(resize_width=512, resize_height=512)
+
+        def sources_of(node_id):
+            return [
+                value[0]
+                for value in workflow[node_id]["inputs"].values()
+                if isinstance(value, list) and len(value) == 2 and isinstance(value[0], str)
+            ]
+
+        self.assertEqual(sources_of("5"), ["12", "4"])
+        self.assertIn("10", sources_of("12"))
+        self.assertNotIn("10", sources_of("5"))
+        # Nothing else consumes the raw reference.
+        consumers_of_loadimage = [
+            node_id for node_id in workflow if "10" in sources_of(node_id)
+        ]
+        self.assertEqual(consumers_of_loadimage, ["12"])
+
+    def test_the_rest_of_the_graph_is_unchanged(self):
+        workflow = self._build(resize_width=512, resize_height=768)
+
+        expected = {key: value for key, value in self.PRE_EXISTING_GRAPH.items() if key != "5"}
+        for node_id, node in expected.items():
+            self.assertEqual(workflow[node_id], node, node_id)
+        self.assertEqual(set(workflow), set(self.PRE_EXISTING_GRAPH) | {"12"})
+
+    def test_lora_is_independent_of_the_resize_node(self):
+        without_resize = self._build(lora_name="my_lora.safetensors", lora_strength=0.8)
+        with_resize = self._build(
+            lora_name="my_lora.safetensors", lora_strength=0.8,
+            resize_width=512, resize_height=512,
+        )
+
+        self.assertEqual(with_resize["11"], without_resize["11"])
+        self.assertEqual(with_resize["10"], without_resize["10"])
+        self.assertEqual(with_resize["5"]["inputs"]["pixels"], ["12", 0])
+
+        remaining = {k: v for k, v in with_resize.items() if k not in ("12", "5")}
+        expected = {k: v for k, v in without_resize.items() if k != "5"}
+        self.assertEqual(remaining, expected)
+
+    def test_width_and_height_keywords_are_still_refused(self):
+        with self.assertRaises(TypeError):
+            build_img2img_workflow("a red fox", self.reference_image, width=768, height=1024)
+
+    def test_both_sizes_are_required_together(self):
+        with self.assertRaises(ValueError):
+            self._build(resize_width=512)
+        with self.assertRaises(ValueError):
+            self._build(resize_height=512)
+
+    def test_invalid_sizes_and_aspect_are_refused(self):
+        for bad_size in (0, -8, 512.0, "512", True):
+            with self.subTest(size=bad_size):
+                with self.assertRaises(ValueError):
+                    self._build(resize_width=bad_size, resize_height=512)
+        with self.assertRaises(ValueError):
+            self._build(resize_width=512, resize_height=512, resize_aspect="fill")
+
+    def test_the_txt2img_graph_is_not_affected(self):
+        self.assertNotIn("12", build_txt2img_workflow("a red fox", seed=7))
+
+
 if __name__ == "__main__":
     unittest.main()

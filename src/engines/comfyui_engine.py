@@ -34,6 +34,8 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from src.engines.output_size_plan import SIZE_MODE_CUSTOM, OutputSizePlan
+
 # Mission 023: graph construction (node IDs, class_type, connections)
 # lives in src/engines/workflows/ — this module only re-exports the
 # names that were historically importable from here
@@ -692,6 +694,7 @@ class ComfyUIEngine:
         scheduler: str = DEFAULT_SCHEDULER,
         seed: Optional[int] = None,
         negative_prompt: str = DEFAULT_NEGATIVE_PROMPT,
+        size_plan: Optional[OutputSizePlan] = None,
     ) -> str:
         """
         Convenience method — chooses which graph to submit based on
@@ -753,6 +756,14 @@ class ComfyUIEngine:
         the img2img path would silently have no effect, so this method
         does not pretend otherwise by accepting-and-discarding them
         there — see MISSION_096.md section 3/10.
+
+        size_plan (Mission 187) only matters with a reference_image.
+        None, or a plan in "reference" mode, leaves the graph exactly as
+        it was: the VAE encoder crops the reference around the centre to
+        a multiple of 8 by itself. A plan in "custom" mode adds a native
+        ImageScale node before the VAE encoding (see
+        build_img2img_workflow()) so the output has that exact size. It
+        is not an alias for width/height, which stay txt2img-only.
         """
         if reference_image is None:
             workflow = build_txt2img_workflow(
@@ -770,6 +781,14 @@ class ComfyUIEngine:
                 negative_prompt=negative_prompt,
             )
         else:
+            resize_kwargs = {}
+            if size_plan is not None and size_plan.size_mode == SIZE_MODE_CUSTOM:
+                resize_kwargs = {
+                    "resize_width": size_plan.output_width,
+                    "resize_height": size_plan.output_height,
+                    "resize_aspect": size_plan.aspect_mode,
+                }
+
             workflow = build_img2img_workflow(
                 prompt_text,
                 reference_image,
@@ -783,6 +802,7 @@ class ComfyUIEngine:
                 scheduler=scheduler,
                 seed=seed,
                 negative_prompt=negative_prompt,
+                **resize_kwargs,
             )
 
         return self._submit_and_download(workflow, output_directory)

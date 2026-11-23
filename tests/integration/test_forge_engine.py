@@ -7,15 +7,24 @@ Entirely mocked: no network access, no real Forge instance, no GPU.
 """
 
 import base64
+import hashlib
 import io
 import json
+import shutil
 import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
+from PIL import Image
+
 from src.engines.forge_engine import ForgeEngine, ForgeEngineError
+from src.engines.output_size_plan import plan_custom_size, plan_reference_mode
+from tests.integration.test_output_size_plan import (
+    _displayed_image,
+    _stored_png_with_orientation,
+)
 
 
 class _FakeResponse:
@@ -781,6 +790,194 @@ class ForgeEngineErrorHandlingTest(unittest.TestCase):
 
         with self.assertRaises(ForgeEngineError):
             self.engine.generate_image("a fox", self.tmp_dir)
+
+
+class ForgeEngineOutputSizePlanTest(unittest.TestCase):
+    """
+    Mission 187: generate_image(size_plan=...) with a reference -- the
+    size comes from the plan (never from the width/height arguments), the
+    reference size mode sends a pure in-memory crop with real pixels, the
+    custom mode sends the original bytes with Forge's own resize mode, and
+    the original reference file is never modified.
+    """
+
+    def setUp(self):
+        self.engine = ForgeEngine()
+        self.tmp_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp_dir, ignore_errors=True)
+        self.output_dir = self.tmp_dir / "out"
+        self.output_dir.mkdir()
+        self.reference_dir = self.tmp_dir / "refs"
+        self.reference_dir.mkdir()
+
+    def _generate(self, mock_urlopen, reference_path, **kwargs):
+        mock_urlopen.reset_mock()
+        mock_urlopen.return_value = _FakeResponse(
+            json.dumps({"images": [base64.b64encode(b"output-bytes").decode("ascii")]}).encode("utf-8")
+        )
+        reference = self.engine.upload_image(str(reference_path))
+        self.engine.generate_image("a fox", str(self.output_dir), reference_image=reference, **kwargs)
+        sent_request = mock_urlopen.call_args[0][0]
+        return json.loads(sent_request.data.decode("utf-8"))
+
+    @staticmethod
+    def _sent_image(payload):
+        image = Image.open(io.BytesIO(base64.b64decode(payload["init_images"][0])))
+        image.load()
+        return image
+
+    @patch("urllib.request.urlopen")
+    def test_reference_size_mode_sends_the_plan_size_and_a_pure_crop(self, mock_urlopen):
+        path = self.reference_dir / "ref.png"
+        Image.new("RGB", (941, 1672), (10, 20, 30)).save(path)
+
+        payload = self._generate(
+            mock_urlopen, path, size_plan=plan_reference_mode(941, 1672), width=640, height=640
+        )
+
+        self.assertEqual((payload["width"], payload["height"]), (936, 1672))
+        # Reference mode: the copy already has the output size, so Forge's
+        # resize is an identity and nothing is ever rescaled.
+        self.assertEqual(payload["resize_mode"], 0)
+        self.assertEqual(self._sent_image(payload).size, (936, 1672))
+
+    @patch("urllib.request.urlopen")
+    def test_reference_size_mode_sent_pixels_are_the_centred_crop_of_the_original(self, mock_urlopen):
+        displayed = _displayed_image(69, 75)
+        path = self.reference_dir / "ref.png"
+        displayed.save(path)
+
+        payload = self._generate(mock_urlopen, path, size_plan=plan_reference_mode(69, 75))
+
+        sent = self._sent_image(payload)
+        expected = displayed.crop((2, 1, 66, 73))
+        self.assertEqual(sent.size, (64, 72))
+        self.assertEqual(sent.tobytes(), expected.tobytes())
+
+    @patch("urllib.request.urlopen")
+    def test_a_rotated_or_mirrored_reference_is_sent_oriented_once_without_a_tag(self, mock_urlopen):
+        displayed = _displayed_image(69, 75)
+        expected = displayed.crop((2, 1, 66, 73))
+
+        for orientation in (3, 5, 6, 7):
+            with self.subTest(orientation=orientation):
+                path = self.reference_dir / f"o{orientation}.png"
+                _stored_png_with_orientation(path, displayed, orientation)
+
+                payload = self._generate(mock_urlopen, path, size_plan=plan_reference_mode(69, 75))
+
+                sent = self._sent_image(payload)
+                self.assertEqual(sent.tobytes(), expected.tobytes())
+                self.assertIsNone(sent.getexif().get(0x0112))
+
+    @patch("urllib.request.urlopen")
+    def test_aligned_reference_is_sent_as_the_original_bytes(self, mock_urlopen):
+        path = self.reference_dir / "aligned.png"
+        Image.new("RGB", (1024, 1536), (1, 2, 3)).save(path)
+
+        payload = self._generate(mock_urlopen, path, size_plan=plan_reference_mode(1024, 1536))
+
+        self.assertEqual((payload["width"], payload["height"]), (1024, 1536))
+        self.assertEqual(base64.b64decode(payload["init_images"][0]), path.read_bytes())
+
+    @patch("urllib.request.urlopen")
+    def test_custom_crop_sends_the_original_bytes_with_forges_crop_mode(self, mock_urlopen):
+        path = self.reference_dir / "ref.png"
+        Image.new("RGB", (941, 1672), (10, 20, 30)).save(path)
+
+        payload = self._generate(
+            mock_urlopen, path, size_plan=plan_custom_size(941, 1672, 832, 1216, "crop")
+        )
+
+        self.assertEqual((payload["width"], payload["height"]), (832, 1216))
+        self.assertEqual(payload["resize_mode"], 1)
+        self.assertEqual(base64.b64decode(payload["init_images"][0]), path.read_bytes())
+
+    @patch("urllib.request.urlopen")
+    def test_custom_stretch_sends_the_original_bytes_with_forges_resize_mode(self, mock_urlopen):
+        path = self.reference_dir / "ref.png"
+        Image.new("RGB", (941, 1672), (10, 20, 30)).save(path)
+
+        payload = self._generate(
+            mock_urlopen, path, size_plan=plan_custom_size(941, 1672, 512, 512, "stretch")
+        )
+
+        self.assertEqual((payload["width"], payload["height"]), (512, 512))
+        self.assertEqual(payload["resize_mode"], 0)
+        self.assertEqual(base64.b64decode(payload["init_images"][0]), path.read_bytes())
+
+    @patch("urllib.request.urlopen")
+    def test_original_reference_file_is_never_modified_nor_duplicated(self, mock_urlopen):
+        path = self.reference_dir / "ref.png"
+        _stored_png_with_orientation(path, _displayed_image(69, 75), 6)
+        before = (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns)
+
+        self._generate(mock_urlopen, path, size_plan=plan_reference_mode(69, 75))
+
+        self.assertEqual(
+            (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns), before
+        )
+        self.assertEqual([p.name for p in self.reference_dir.iterdir()], ["ref.png"])
+
+    @patch("urllib.request.urlopen")
+    def test_a_reference_changed_since_the_plan_is_refused_before_any_request(self, mock_urlopen):
+        path = self.reference_dir / "ref.png"
+        _displayed_image(69, 75).save(path)
+        plan = plan_reference_mode(69, 75)
+        _displayed_image(70, 75).save(path)
+
+        mock_urlopen.reset_mock()
+        reference = self.engine.upload_image(str(path))
+        with self.assertRaises(ForgeEngineError) as caught:
+            self.engine.generate_image(
+                "a fox", str(self.output_dir), reference_image=reference, size_plan=plan
+            )
+
+        self.assertIn("a changé", str(caught.exception))
+        mock_urlopen.assert_not_called()
+
+    @patch("urllib.request.urlopen")
+    def test_an_unreadable_reference_with_a_plan_is_a_clear_engine_error(self, mock_urlopen):
+        path = self.reference_dir / "broken.png"
+        path.write_bytes(b"not an image")
+        reference = self.engine.upload_image(str(path))
+
+        with self.assertRaises(ForgeEngineError):
+            self.engine.generate_image(
+                "a fox", str(self.output_dir), reference_image=reference,
+                size_plan=plan_reference_mode(69, 75),
+            )
+
+        mock_urlopen.assert_not_called()
+
+    @patch("urllib.request.urlopen")
+    def test_without_a_plan_the_historical_payload_is_unchanged(self, mock_urlopen):
+        path = self.reference_dir / "ref.png"
+        path.write_bytes(b"\x89PNG\r\n\x1a\nfake-reference-bytes")
+
+        payload = self._generate(mock_urlopen, path, width=640, height=704)
+
+        self.assertEqual((payload["width"], payload["height"]), (640, 704))
+        self.assertNotIn("resize_mode", payload)
+        self.assertEqual(
+            base64.b64decode(payload["init_images"][0]), path.read_bytes()
+        )
+
+    @patch("urllib.request.urlopen")
+    def test_a_plan_without_a_reference_is_ignored_by_txt2img(self, mock_urlopen):
+        mock_urlopen.return_value = _FakeResponse(
+            json.dumps({"images": [base64.b64encode(b"output-bytes").decode("ascii")]}).encode("utf-8")
+        )
+
+        self.engine.generate_image(
+            "a fox", str(self.output_dir), width=768, height=1024,
+            size_plan=plan_custom_size(941, 1672, 512, 512, "crop"),
+        )
+
+        payload = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
+        self.assertEqual((payload["width"], payload["height"]), (768, 1024))
+        self.assertNotIn("resize_mode", payload)
+        self.assertNotIn("init_images", payload)
 
 
 if __name__ == "__main__":

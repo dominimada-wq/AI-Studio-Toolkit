@@ -20,7 +20,13 @@ docstring for why that mapping does not exist.
 import random
 from typing import Optional
 
+from src.engines.output_size_plan import ASPECT_MODE_CROP, ASPECT_MODES
+
 DEMO_CHECKPOINT_NAME = "v1-5-pruned-emaonly.safetensors"
+
+# Mission 187: resampling used by the ImageScale node inserted when a
+# custom output size is requested with a reference image.
+RESIZE_UPSCALE_METHOD = "lanczos"
 
 # Mission 096: the exact literals build_txt2img_workflow()/
 # build_img2img_workflow() already hardcoded since Mission 012/023 —
@@ -219,6 +225,9 @@ def build_img2img_workflow(
     scheduler: str = DEFAULT_SCHEDULER,
     seed: Optional[int] = None,
     negative_prompt: str = DEFAULT_NEGATIVE_PROMPT,
+    resize_width: Optional[int] = None,
+    resize_height: Optional[int] = None,
+    resize_aspect: str = ASPECT_MODE_CROP,
 ) -> dict:
     """
     Mission 023's first non-txt2img graph — native ComfyUI core nodes
@@ -256,7 +265,31 @@ def build_img2img_workflow(
     absent from this signature, not merely defaulted, per this
     function's own longstanding "no width/height/batch_size to set"
     contract above.
+
+    resize_width/resize_height/resize_aspect (Mission 187): when BOTH
+    sizes are given (a custom output size chosen with a reference), a
+    native ImageScale node ("12") is inserted between LoadImage ("10")
+    and VAEEncode ("5"), so the reference is adapted BEFORE the VAE
+    encoding and the latent -- hence the output -- has exactly that size.
+    resize_aspect "crop" asks ImageScale to crop around the centre to the
+    requested proportions and then scale ("center"); "stretch" scales
+    without cropping ("disabled"). When neither size is given the graph
+    is exactly the one built before this parameter existed: the VAE
+    encoder itself crops the reference around the centre to a multiple
+    of 8 (a crop, not a rescale). The parameters are named resize_*, not
+    width/height, so passing width=/height= still fails loudly.
     """
+    if (resize_width is None) != (resize_height is None):
+        raise ValueError("resize_width and resize_height must be given together")
+
+    resize_requested = resize_width is not None
+    if resize_requested:
+        for value in (resize_width, resize_height):
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError("resize_width/resize_height must be positive integers")
+        if resize_aspect not in ASPECT_MODES:
+            raise ValueError(f"unknown resize_aspect: {resize_aspect!r}")
+
     workflow = {
         "3": {
             "class_type": "KSampler",
@@ -302,5 +335,18 @@ def build_img2img_workflow(
             "inputs": {"image": _load_image_input(reference_image)},
         },
     }
+
+    if resize_requested:
+        workflow["12"] = {
+            "class_type": "ImageScale",
+            "inputs": {
+                "image": ["10", 0],
+                "upscale_method": RESIZE_UPSCALE_METHOD,
+                "width": resize_width,
+                "height": resize_height,
+                "crop": "center" if resize_aspect == ASPECT_MODE_CROP else "disabled",
+            },
+        }
+        workflow["5"]["inputs"]["pixels"] = ["12", 0]
 
     return _apply_lora(workflow, lora_name, lora_strength)

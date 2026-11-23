@@ -70,6 +70,19 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from src.engines.output_size_plan import (
+    ASPECT_MODE_CROP,
+    SIZE_MODE_CUSTOM,
+    OutputSizePlan,
+)
+from src.engines.reference_image import ReferenceImageError, prepare_reference_bytes
+
+# Forge's own img2img "resize_mode" wire values (modules/images.py
+# resize_image()): 0 = resize to exactly width x height (stretches when
+# the proportions differ), 1 = scale to cover then crop around the centre.
+FORGE_RESIZE_MODE_STRETCH = 0
+FORGE_RESIZE_MODE_CROP = 1
+
 DEFAULT_WIDTH = 512
 DEFAULT_HEIGHT = 512
 DEFAULT_STEPS = 20
@@ -245,6 +258,7 @@ class ForgeEngine:
         scheduler: Optional[str] = DEFAULT_SCHEDULER,
         seed: Optional[int] = None,
         negative_prompt: str = DEFAULT_NEGATIVE_PROMPT,
+        size_plan: Optional[OutputSizePlan] = None,
     ) -> str:
         """
         Chooses /sdapi/v1/txt2img or /sdapi/v1/img2img based on
@@ -276,6 +290,19 @@ class ForgeEngine:
         ("denoising_strength" in the JSON payload below) — the Python
         parameter name and the wire protocol's field name are
         deliberately decoupled.
+
+        size_plan (Mission 187) only matters with a reference_image. With
+        a plan, width/height are taken from the plan (never from the
+        width/height arguments, which a reference-driven generation does
+        not use) and the reference is adapted without Forge's silent
+        default (resize to width x height, which stretches):
+        - "reference" mode: the reference is cropped in memory around the
+          centre to the plan's size (pure crop, no resampling, the
+          orientation applied once) and sent with resize_mode 0, which is
+          then an identity since the sizes already match;
+        - "custom" mode: the original bytes are sent with resize_mode 1
+          (crop) or 0 (stretch) at the plan's size.
+        Without a plan the historical behavior is unchanged.
         """
         prompt = self._apply_lora_syntax(prompt_text, lora_name, lora_strength)
 
@@ -299,8 +326,12 @@ class ForgeEngine:
 
         if reference_image is not None:
             endpoint = "/sdapi/v1/img2img"
-            payload["init_images"] = [self._encode_reference(reference_image)]
+            payload["init_images"] = [self._encode_reference(reference_image, size_plan)]
             payload["denoising_strength"] = denoise
+            if size_plan is not None:
+                payload["width"] = size_plan.output_width
+                payload["height"] = size_plan.output_height
+                payload["resize_mode"] = self._forge_resize_mode(size_plan)
         else:
             endpoint = "/sdapi/v1/txt2img"
 
@@ -354,12 +385,28 @@ class ForgeEngine:
         normalized = lora_name.replace("/", "\\")
         return ntpath.splitext(ntpath.basename(normalized))[0]
 
-    def _encode_reference(self, reference_image: dict) -> str:
+    @staticmethod
+    def _forge_resize_mode(size_plan: OutputSizePlan) -> int:
+        if size_plan.size_mode == SIZE_MODE_CUSTOM and size_plan.aspect_mode == ASPECT_MODE_CROP:
+            return FORGE_RESIZE_MODE_CROP
+        # Stretch (custom), or the reference mode where the reference was
+        # already cropped to the output size and no rescaling must occur.
+        return FORGE_RESIZE_MODE_STRETCH
+
+    def _encode_reference(
+        self, reference_image: dict, size_plan: Optional[OutputSizePlan] = None
+    ) -> str:
         path = Path(reference_image["path"])
-        try:
-            image_bytes = path.read_bytes()
-        except OSError as error:
-            raise ForgeEngineError(f"Could not read reference image {path}: {error}") from error
+        if size_plan is None:
+            try:
+                image_bytes = path.read_bytes()
+            except OSError as error:
+                raise ForgeEngineError(f"Could not read reference image {path}: {error}") from error
+        else:
+            try:
+                image_bytes = prepare_reference_bytes(path, size_plan)
+            except ReferenceImageError as error:
+                raise ForgeEngineError(str(error)) from error
         return base64.b64encode(image_bytes).decode("ascii")
 
     def _save_image(self, encoded: str, output_directory: str) -> str:
