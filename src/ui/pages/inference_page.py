@@ -1961,10 +1961,20 @@ class InferencePage(QWidget):
 
         problem_text = ""
         if not has_reference:
-            output_text = (
-                f"Taille de sortie prévue : {self.width_spinbox.value()} × "
-                f"{self.height_spinbox.value()} — largeur et hauteur saisies."
-            )
+            width = self.width_spinbox.value()
+            height = self.height_spinbox.value()
+            if width % DIMENSION_STEP != 0 or height % DIMENSION_STEP != 0:
+                # Same rule and wording as the refusal in
+                # _validate_generation_parameters(): never announce a size
+                # that a click on Generate would refuse.
+                output_text = (
+                    "Taille de sortie prévue : indisponible — La largeur et la hauteur "
+                    f"doivent être des multiples de {DIMENSION_STEP}."
+                )
+            else:
+                output_text = (
+                    f"Taille de sortie prévue : {width} × {height} — largeur et hauteur saisies."
+                )
         elif not readable:
             output_text = "Taille de sortie prévue : indéterminée (référence illisible)."
             problem_text = self._reference_error

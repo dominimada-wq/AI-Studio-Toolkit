@@ -4970,6 +4970,35 @@ class InferencePageOutputSizeTest(unittest.TestCase):
         self.assertEqual((plan.source_width, plan.source_height), (48, 640))
         self.assertEqual((plan.output_width, plan.output_height), (512, 512))
 
+    def test_without_reference_a_size_not_multiple_of_8_is_announced_unavailable(self):
+        self.page.width_spinbox.setValue(941)
+        self.page.height_spinbox.setValue(1672)
+
+        text = self.page.output_size_label.text()
+        self.assertEqual(
+            text,
+            "Taille de sortie prévue : indisponible — La largeur et la hauteur "
+            "doivent être des multiples de 8.",
+        )
+        self.assertNotIn("941 × 1672", text)
+
+        # The refusal rule itself is unchanged: Generate is still refused.
+        self.page.prompt.setPlainText("a red fox")
+        with patch("src.ui.pages.inference_page.QMessageBox.warning") as mock_warning:
+            self.page.generate_button.click()
+            mock_warning.assert_called_once()
+            self.assertEqual(mock_warning.call_args.args[1], "Résolution invalide")
+        self.generation_manager.generate.assert_not_called()
+
+    def test_without_reference_a_multiple_of_8_size_is_announced_unchanged(self):
+        self.page.width_spinbox.setValue(944)
+        self.page.height_spinbox.setValue(1672)
+
+        self.assertEqual(
+            self.page.output_size_label.text(),
+            "Taille de sortie prévue : 944 × 1672 — largeur et hauteur saisies.",
+        )
+
     def test_the_forced_custom_mode_does_not_forget_the_users_own_choice(self):
         self._select(self._reference("normal.png", 941, 1672))
         self.assertTrue(self.page.size_mode_reference_radio.isChecked())
