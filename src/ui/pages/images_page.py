@@ -1,13 +1,16 @@
 from collections import Counter
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSize, QItemSelectionModel
+from PySide6.QtCore import Qt, QSize, QItemSelectionModel, QUrl
+from PySide6.QtGui import QDesktopServices, QImage
 from PySide6.QtWidgets import (
+    QApplication,
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
     QComboBox,
     QLabel,
+    QMenu,
     QPushButton,
     QListWidget,
     QListWidgetItem,
@@ -16,6 +19,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
+from src.infrastructure import external_open
 from src.managers.workspace_manager import RemovalInspectionError, WorkspaceManagerError
 from src.ui.dialogs.image_preview_dialog import ImagePreviewDialog
 from src.ui.dialogs.import_collision_dialog import ImportCollisionDialog
@@ -92,6 +96,10 @@ class ImagesPage(QWidget):
         self.list_widget.setSelectionMode(QListWidget.ExtendedSelection)
         self.list_widget.itemSelectionChanged.connect(self._update_enlarge_button_state)
         self.list_widget.itemDoubleClicked.connect(self._on_item_double_clicked)
+        # Mission 188 (EF-02): right-click menu acting on the image under
+        # the cursor -- see _on_context_menu_requested().
+        self.list_widget.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list_widget.customContextMenuRequested.connect(self._on_context_menu_requested)
 
         layout.addWidget(self.list_widget)
 
@@ -294,6 +302,87 @@ class ImagesPage(QWidget):
 
     def _open_preview(self, file_path):
         ImagePreviewDialog(file_path, parent=self).exec()
+
+    # Mission 188 (EF-02): hand an image to another program. The menu acts
+    # on the image under the cursor only, whatever else is selected. None
+    # of these actions writes to the project or uploads anything; a
+    # program the image is opened with may itself save changes to it.
+
+    def _on_context_menu_requested(self, pos):
+        item = self.list_widget.itemAt(pos)
+        if item is None:
+            return
+        menu = self._build_context_menu(item.data(Qt.UserRole))
+        menu.exec(self.list_widget.viewport().mapToGlobal(pos))
+
+    def _build_context_menu(self, file_path):
+        menu = QMenu(self)
+        if external_open.is_supported():
+            menu.addAction("Ouvrir avec…").triggered.connect(
+                lambda _checked=False: self._open_with(file_path)
+            )
+        menu.addAction("Ouvrir avec l'application par défaut").triggered.connect(
+            lambda _checked=False: self._open_with_default_application(file_path)
+        )
+        menu.addAction("Copier l'image").triggered.connect(
+            lambda _checked=False: self._copy_image(file_path)
+        )
+        if external_open.is_supported():
+            menu.addAction("Afficher dans l'Explorateur").triggered.connect(
+                lambda _checked=False: self._reveal_in_explorer(file_path)
+            )
+        return menu
+
+    def _image_file_exists(self, file_path):
+        if Path(file_path).is_file():
+            return True
+        QMessageBox.warning(
+            self,
+            "Image introuvable",
+            f"Le fichier de cette image est introuvable :\n{file_path}",
+        )
+        return False
+
+    def _open_with(self, file_path):
+        if not self._image_file_exists(file_path):
+            return
+        try:
+            external_open.show_open_with_dialog(file_path, int(self.window().winId()))
+        except external_open.ExternalOpenError as exc:
+            QMessageBox.warning(self, "Ouvrir avec…", str(exc))
+
+    def _open_with_default_application(self, file_path):
+        if not self._image_file_exists(file_path):
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(file_path)):
+            QMessageBox.warning(
+                self,
+                "Ouvrir avec l'application par défaut",
+                f"Aucune application n'a pu ouvrir cette image :\n{file_path}",
+            )
+
+    def _copy_image(self, file_path):
+        if not self._image_file_exists(file_path):
+            return
+        image = QImage(file_path)
+        if image.isNull():
+            QMessageBox.warning(
+                self,
+                "Copier l'image",
+                f"Cette image ne peut pas être lue, rien n'a été copié :\n{file_path}",
+            )
+            return
+        # The image content itself, not its path: it can be pasted into
+        # any program that accepts a pasted image.
+        QApplication.clipboard().setImage(image)
+
+    def _reveal_in_explorer(self, file_path):
+        if not self._image_file_exists(file_path):
+            return
+        try:
+            external_open.reveal_in_explorer(file_path)
+        except external_open.ExternalOpenError as exc:
+            QMessageBox.warning(self, "Afficher dans l'Explorateur", str(exc))
 
     def delete_selected_images(self):
 

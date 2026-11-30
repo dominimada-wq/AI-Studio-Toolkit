@@ -36,11 +36,12 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QApplication, QDialog, QListWidget
 
 from src.core.event_bus import EventBus
 from src.domain.image import Image
+from src.infrastructure.external_open import ExternalOpenError
 from src.infrastructure.storage.workspace_storage import WorkspaceStorage, WorkspaceStorageError
 from src.managers.character_manager import CharacterManager
 from src.managers.dataset_manager import DatasetManager
@@ -1573,6 +1574,217 @@ class ImagesPageLoRAThumbnailMessageTest(_ImagesPageLoRAFixture, unittest.TestCa
         self.assertTrue(text.startswith(self.HISTORICAL_DATASET_TEXT.format(names="Portraits") + "\n\n"))
         self.assertIn("miniature de LoRA (1 au total) :", text)
         self.assertTrue(Path(gallery_path).exists())
+
+
+class _FakeClipboard:
+    def __init__(self):
+        self.images = []
+
+    def setImage(self, image):
+        self.images.append(QImage(image))
+
+
+class ImagesPageContextMenuTest(unittest.TestCase):
+    """
+    Mission 188 (EF-02): right-click menu handing an image to another
+    program. Every external effect is replaced by a double -- no "Open
+    with" dialog, Explorer window, default application or real clipboard
+    write ever happens here. QMenu.exec() is patched: a real modal menu
+    would block the test process. File names carry spaces and accented
+    letters on purpose.
+    """
+
+    LABELS = [
+        "Ouvrir avec…",
+        "Ouvrir avec l'application par défaut",
+        "Copier l'image",
+        "Afficher dans l'Explorateur",
+    ]
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp_dir, ignore_errors=True)
+        self.folder = Path(self.tmp_dir) / "Projet d'essai é"
+
+        self.event_bus = EventBus()
+        self.workspace_manager = WorkspaceManager(event_bus=self.event_bus)
+        self.workspace_manager.create(self.folder)
+
+        self.page = ImagesPage(self.workspace_manager)
+        self.page.resize(800, 600)
+        for event_name in (WORKSPACE_CREATED, WORKSPACE_SAVED):
+            self.event_bus.subscribe(event_name, self.page.update_images)
+
+        self.paths = []
+        for name, width in (("Kaëlya Dia Identité (4).png", 6), ("autre image é.png", 4)):
+            source = str(Path(self.tmp_dir) / name)
+            _make_png(source, width, 3)
+            self.workspace_manager.add_images([source])
+            self.paths.append(self.workspace_manager.current_workspace.images[-1].file_path)
+        self.accented, self.other = self.paths
+
+        self.project_file = self.folder / "project.json"
+        self.project_bytes = self.project_file.read_bytes()
+
+    def _item(self, file_path):
+        for i in range(self.page.list_widget.count()):
+            item = self.page.list_widget.item(i)
+            if item.data(Qt.UserRole) == file_path:
+                return item
+        raise AssertionError(file_path)
+
+    def _menu(self, file_path):
+        return self.page._build_context_menu(file_path)
+
+    def _trigger(self, file_path, label):
+        for action in self._menu(file_path).actions():
+            if action.text() == label:
+                action.trigger()
+                return
+        raise AssertionError(label)
+
+    def _assert_project_untouched(self):
+        self.assertEqual(self.project_file.read_bytes(), self.project_bytes)
+
+    def test_the_menu_offers_the_four_actions_directly(self):
+        with patch("src.ui.pages.images_page.external_open.is_supported", return_value=True):
+            menu = self._menu(self.accented)
+
+        self.assertEqual([action.text() for action in menu.actions()], self.LABELS)
+        self.assertTrue(all(action.menu() is None for action in menu.actions()))
+
+    def test_without_windows_only_the_portable_actions_are_offered(self):
+        with patch("src.ui.pages.images_page.external_open.is_supported", return_value=False):
+            menu = self._menu(self.accented)
+
+        self.assertEqual(
+            [action.text() for action in menu.actions()],
+            ["Ouvrir avec l'application par défaut", "Copier l'image"],
+        )
+
+    def test_the_menu_acts_on_the_image_under_the_cursor_not_on_the_selection(self):
+        self._item(self.other).setSelected(True)
+        self.page.list_widget.setCurrentItem(self._item(self.other))
+        target = self._item(self.accented)
+        pos = self.page.list_widget.visualItemRect(target).center()
+
+        # Patching QMenu.exec on the class does not reach PySide6's own
+        # method: the menu itself is replaced, so no real modal menu opens.
+        fake_menu = MagicMock()
+        with patch.object(self.page, "_build_context_menu", return_value=fake_menu) as build:
+            self.page._on_context_menu_requested(pos)
+
+        build.assert_called_once_with(self.accented)
+        fake_menu.exec.assert_called_once()
+        self.assertEqual(
+            [item.data(Qt.UserRole) for item in self.page.list_widget.selectedItems()],
+            [self.other],
+        )
+
+    def test_no_menu_outside_the_images(self):
+        pos = self.page.list_widget.viewport().rect().bottomRight()
+        self.assertIsNone(self.page.list_widget.itemAt(pos))
+
+        with patch.object(self.page, "_build_context_menu") as build:
+            self.page._on_context_menu_requested(pos)
+
+        build.assert_not_called()
+
+    def test_the_list_asks_for_a_custom_context_menu(self):
+        self.assertEqual(self.page.list_widget.contextMenuPolicy(), Qt.CustomContextMenu)
+
+    def test_open_with_hands_the_exact_path_to_windows(self):
+        with patch("src.ui.pages.images_page.external_open.is_supported", return_value=True), \
+                patch("src.ui.pages.images_page.external_open.show_open_with_dialog") as dialog:
+            self._trigger(self.accented, "Ouvrir avec…")
+
+        dialog.assert_called_once()
+        self.assertEqual(dialog.call_args.args[0], self.accented)
+        self.assertIsInstance(dialog.call_args.args[1], int)
+        self._assert_project_untouched()
+
+    def test_open_with_reports_a_windows_failure(self):
+        error = ExternalOpenError("Windows n'a pas pu afficher la fenêtre")
+        with patch("src.ui.pages.images_page.external_open.is_supported", return_value=True), \
+                patch("src.ui.pages.images_page.external_open.show_open_with_dialog",
+                      side_effect=error), \
+                patch("src.ui.pages.images_page.QMessageBox.warning") as warning:
+            self._trigger(self.accented, "Ouvrir avec…")
+
+        warning.assert_called_once()
+        self.assertIn("Windows n'a pas pu", warning.call_args.args[2])
+
+    def test_default_application_receives_a_local_file_url_of_the_exact_path(self):
+        with patch("src.ui.pages.images_page.QDesktopServices.openUrl", return_value=True) as open_url:
+            self._trigger(self.accented, "Ouvrir avec l'application par défaut")
+
+        url = open_url.call_args.args[0]
+        self.assertTrue(url.isLocalFile())
+        self.assertEqual(Path(url.toLocalFile()), Path(self.accented))
+        self._assert_project_untouched()
+
+    def test_default_application_failure_is_reported(self):
+        with patch("src.ui.pages.images_page.QDesktopServices.openUrl", return_value=False), \
+                patch("src.ui.pages.images_page.QMessageBox.warning") as warning:
+            self._trigger(self.accented, "Ouvrir avec l'application par défaut")
+
+        warning.assert_called_once()
+        self.assertIn(self.accented, warning.call_args.args[2])
+
+    def test_copy_puts_the_image_content_itself_on_the_clipboard(self):
+        clipboard = _FakeClipboard()
+        with patch("src.ui.pages.images_page.QApplication.clipboard", return_value=clipboard):
+            self._trigger(self.accented, "Copier l'image")
+
+        self.assertEqual(len(clipboard.images), 1)
+        copied = clipboard.images[0]
+        original = QImage(self.accented)
+        self.assertFalse(copied.isNull())
+        self.assertEqual((copied.width(), copied.height()), (6, 3))
+        self.assertEqual(copied.convertToFormat(QImage.Format_ARGB32),
+                         original.convertToFormat(QImage.Format_ARGB32))
+        self._assert_project_untouched()
+
+    def test_an_unreadable_image_is_not_copied(self):
+        Path(self.accented).write_bytes(b"not an image")
+        clipboard = _FakeClipboard()
+        with patch("src.ui.pages.images_page.QApplication.clipboard", return_value=clipboard), \
+                patch("src.ui.pages.images_page.QMessageBox.warning") as warning:
+            self._trigger(self.accented, "Copier l'image")
+
+        self.assertEqual(clipboard.images, [])
+        warning.assert_called_once()
+        self.assertIn("rien n'a été copié", warning.call_args.args[2])
+
+    def test_explorer_receives_the_exact_path(self):
+        with patch("src.ui.pages.images_page.external_open.is_supported", return_value=True), \
+                patch("src.ui.pages.images_page.external_open.reveal_in_explorer") as reveal:
+            self._trigger(self.accented, "Afficher dans l'Explorateur")
+
+        reveal.assert_called_once_with(self.accented)
+        self._assert_project_untouched()
+
+    def test_a_missing_file_is_reported_and_nothing_is_launched(self):
+        os.remove(self.accented)
+        clipboard = _FakeClipboard()
+        with patch("src.ui.pages.images_page.external_open.is_supported", return_value=True), \
+                patch("src.ui.pages.images_page.external_open.show_open_with_dialog") as dialog, \
+                patch("src.ui.pages.images_page.external_open.reveal_in_explorer") as reveal, \
+                patch("src.ui.pages.images_page.QDesktopServices.openUrl") as open_url, \
+                patch("src.ui.pages.images_page.QApplication.clipboard", return_value=clipboard), \
+                patch("src.ui.pages.images_page.QMessageBox.warning") as warning:
+            for label in self.LABELS:
+                self._trigger(self.accented, label)
+
+        dialog.assert_not_called()
+        reveal.assert_not_called()
+        open_url.assert_not_called()
+        self.assertEqual(clipboard.images, [])
+        self.assertEqual(warning.call_count, 4)
+        for call in warning.call_args_list:
+            self.assertEqual(call.args[1], "Image introuvable")
+            self.assertIn("Kaëlya Dia Identité (4).png", call.args[2])
+        self._assert_project_untouched()
 
 
 if __name__ == "__main__":
