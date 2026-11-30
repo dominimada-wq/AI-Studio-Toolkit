@@ -4989,6 +4989,15 @@ class InferencePageOutputSizeTest(unittest.TestCase):
         self.assertTrue(self.page.reference_problem_label.isVisibleTo(self.page))
         self.assertIn("Référence illisible", self.page.reference_problem_label.text())
         self.assertIn("n'y change rien", self.page.reference_problem_label.text())
+        # The error detail and the next sentence are separated by a period.
+        self.assertRegex(
+            self.page.reference_problem_label.text(),
+            r"\. La génération est impossible",
+        )
+        self.assertNotRegex(
+            self.page.reference_problem_label.text(),
+            r"[^.!?] La génération est impossible|\.\. La génération",
+        )
         # No size choice can work around it: neither mode is offered.
         self.assertFalse(self.page.size_mode_reference_radio.isEnabled())
         self.assertFalse(self.page.size_mode_custom_radio.isEnabled())

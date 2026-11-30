@@ -1905,9 +1905,12 @@ class InferencePage(QWidget):
             self._reference_size = read_oriented_size(self._reference_image_path)
             self._reference_error = ""
         except ReferenceImageError as exc:
+            detail = str(exc).rstrip()
+            if not detail.endswith((".", "!", "?")):
+                detail += "."
             self._reference_size = None
             self._reference_error = (
-                f"Référence illisible : {exc} La génération est impossible tant que "
+                f"Référence illisible : {detail} La génération est impossible tant que "
                 "cette image ne peut pas être lue ; choisir une taille personnalisée "
                 "n'y change rien."
             )
