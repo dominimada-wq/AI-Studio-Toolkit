@@ -1,0 +1,40 @@
+{
+  "base_commit": "65d60e778c96c1e60669b50e49850eeb5439f216",
+  "sources": {
+    "CHANGELOG.md": {
+      "bytes": 130028,
+      "sha256": "9d193f8eef2ece97871b82c90cf6a9039394f182b13781cda187c0d3e267aeb5",
+      "lines": 432
+    }
+  },
+  "role": "Manifeste de référence de l'archivage de l'entrée de la Mission 178, réalisé par la Mission 188 : immuable ; un archivage ultérieur crée son propre manifeste. Il complète sans les modifier le manifeste de la Mission 183 (docs/archive/MANIFEST.json) et ceux des Missions 184, 185, 186 et 187 (docs/archive/MANIFEST_M174.json, docs/archive/MANIFEST_M175.json, docs/archive/MANIFEST_M176.json, docs/archive/MANIFEST_M177.json).",
+  "exactness": "La source est le blob Git de CHANGELOG.md au commit de base (fins de ligne LF). L'entrée archivée est dite exacte lorsque ses octets sont identiques à la tranche indiquée de cette source.",
+  "files": [
+    {
+      "kind": "changelog_archive_block",
+      "file": "docs/archive/changelog/CHANGELOG_M178-M178.md",
+      "bytes": 9036,
+      "sha256": "a63751a5efe2d1cc7066d9a25bc3228c0f89029bba96d7a6a209a08deb1a8f0c",
+      "entries": [
+        178
+      ],
+      "note": "En-tête d'archive et Sommaire de la mission 178 ajoutés (le Sommaire reprend les lignes 241 à 244 du CHANGELOG.md de base) ; l'entrée suit à l'identique."
+    }
+  ],
+  "changelog_entries": [
+    {
+      "mission": 178,
+      "heading": "## v0.2-mission178 — 2026-10-15 (publiée et close administrativement avec réserves ; validation ciblée examinée ; suite complète non validée)",
+      "date": "2026-10-15",
+      "file": "docs/archive/changelog/CHANGELOG_M178-M178.md",
+      "source_file": "CHANGELOG.md",
+      "source_lines": [
+        416,
+        432
+      ],
+      "archive_first_line": 14,
+      "bytes": 7560,
+      "sha256": "048bb49e4b594f936095f386a17e2747a0c875d2460ca1894e27143caaa3c383"
+    }
+  ]
+}
