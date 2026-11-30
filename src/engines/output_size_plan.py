@@ -227,8 +227,36 @@ def scale_factor(plan: OutputSizePlan) -> float:
     return plan.output_width / kept_width
 
 
-def _format_ratio(value: float) -> str:
-    return f"{value:.2f}".replace(".", ",")
+def _format_ratio(value: float, decimals: int = 2) -> str:
+    return f"{value:.{decimals}f}".replace(".", ",")
+
+
+def _format_ratio_change(source_ratio: float, output_ratio: float) -> str:
+    """
+    "0,56 → 0,68". When two different ratios would look identical once
+    rounded, more decimals are shown so the change stays visible
+    ("0,563 → 0,560").
+    """
+    for decimals in (2, 3, 4):
+        source_text = _format_ratio(source_ratio, decimals)
+        output_text = _format_ratio(output_ratio, decimals)
+        if source_text != output_text:
+            break
+    return f"{source_text} → {output_text}"
+
+
+def _removal_text(removed_pixels: float, removed_fraction: float, side: str) -> str:
+    """
+    "retrait de 18 % de la hauteur". A removal below 1 % is never shown as
+    "0 %": the approximate number of removed pixels is given instead.
+    """
+    if removed_fraction * 100 >= 1:
+        return f"retrait de {removed_fraction * 100:.0f} % de la {side}"
+    rounded = round(removed_pixels)
+    if rounded == 0:
+        return f"retrait de moins de 1 px de la {side}"
+    prefix = "de" if abs(removed_pixels - rounded) < 1e-6 else "d'environ"
+    return f"retrait {prefix} {rounded} px de la {side}, moins de 1 %"
 
 
 def _crop_text(plan: OutputSizePlan) -> str:
@@ -281,9 +309,7 @@ def describe_plan(plan: OutputSizePlan) -> str:
         output_ratio = plan.output_width / plan.output_height
         text = f"{head} — référence {source} étirée"
         if abs(source_ratio - output_ratio) > 1e-9:
-            text += (
-                f" (rapport {_format_ratio(source_ratio)} → {_format_ratio(output_ratio)})"
-            )
+            text += f" (rapport {_format_ratio_change(source_ratio, output_ratio)})"
         text += _scale_suffix(scale_factor_for_stretch(plan))
         return text + "."
 
@@ -292,9 +318,15 @@ def describe_plan(plan: OutputSizePlan) -> str:
     removed_width = 1.0 - kept_width / plan.source_width
     removed_height = 1.0 - kept_height / plan.source_height
     if removed_width > 1e-9:
-        text += f" recadrée au centre (retrait de {removed_width * 100:.0f} % de la largeur)"
+        text += (
+            " recadrée au centre ("
+            f"{_removal_text(plan.source_width - kept_width, removed_width, 'largeur')})"
+        )
     elif removed_height > 1e-9:
-        text += f" recadrée au centre (retrait de {removed_height * 100:.0f} % de la hauteur)"
+        text += (
+            " recadrée au centre ("
+            f"{_removal_text(plan.source_height - kept_height, removed_height, 'hauteur')})"
+        )
     else:
         text += " mise à l'échelle sans recadrage"
     text += _scale_suffix(plan.output_width / kept_width)

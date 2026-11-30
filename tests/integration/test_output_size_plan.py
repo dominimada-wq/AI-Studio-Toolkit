@@ -238,6 +238,33 @@ class PlanDescriptionTest(unittest.TestCase):
         self.assertIn("étirée", text)
         self.assertIn("rapport 0,56 → 0,68", text)
 
+    def test_small_custom_crop_is_never_shown_as_zero_percent(self):
+        plan = plan_custom_size(941, 1672, 944, 1672, ASPECT_MODE_CROP)
+        text = describe_plan(plan)
+
+        self.assertEqual((plan.output_width, plan.output_height), (944, 1672))
+        self.assertIn("recadrée au centre (retrait d'environ 5 px de la hauteur, moins de 1 %)", text)
+        self.assertNotIn("0 %", text)
+
+    def test_exact_small_custom_crop_states_the_exact_pixel_count(self):
+        text = describe_plan(plan_custom_size(941, 1672, 936, 1672, ASPECT_MODE_CROP))
+
+        self.assertIn("recadrée au centre (retrait de 5 px de la largeur, moins de 1 %)", text)
+
+    def test_sub_pixel_custom_crop_says_less_than_one_pixel(self):
+        text = describe_plan(plan_custom_size(1000, 1008, 1016, 1024, ASPECT_MODE_CROP))
+
+        self.assertIn("recadrée au centre (retrait de moins de 1 px de la hauteur)", text)
+        self.assertNotIn("0 %", text)
+
+    def test_stretch_ratios_that_round_alike_are_shown_with_more_decimals(self):
+        plan = plan_custom_size(941, 1672, 936, 1672, ASPECT_MODE_STRETCH)
+        text = describe_plan(plan)
+
+        self.assertEqual((plan.output_width, plan.output_height), (936, 1672))
+        self.assertIn("rapport 0,563 → 0,560", text)
+        self.assertNotIn("0,56 → 0,56", text)
+
     def test_identical_custom_size_is_said_to_be_identical(self):
         text = describe_plan(plan_custom_size(512, 768, 512, 768, ASPECT_MODE_CROP))
 
