@@ -33,13 +33,14 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QApplication, QDialog, QListWidget
 
 from src.core.event_bus import EventBus
+from src.domain.generation_metadata import GenerationMetadata
 from src.domain.image import Image
 from src.infrastructure.external_open import ExternalOpenError
 from src.infrastructure.storage.workspace_storage import WorkspaceStorage, WorkspaceStorageError
@@ -115,7 +116,7 @@ class ImagesPageTest(unittest.TestCase):
 
         self.page.enlarge_button.click()
 
-        mock_dialog_cls.assert_called_once_with(self.internal_image_path, parent=self.page)
+        mock_dialog_cls.assert_called_once_with(self.internal_image_path, parent=self.page, generation_parameters=ANY)
         mock_dialog_cls.return_value.exec.assert_called_once()
 
     @patch("src.ui.pages.images_page.ImagePreviewDialog")
@@ -124,7 +125,7 @@ class ImagesPageTest(unittest.TestCase):
 
         self.page._on_item_double_clicked(item)
 
-        mock_dialog_cls.assert_called_once_with(self.internal_image_path, parent=self.page)
+        mock_dialog_cls.assert_called_once_with(self.internal_image_path, parent=self.page, generation_parameters=ANY)
         mock_dialog_cls.return_value.exec.assert_called_once()
 
     @patch("src.ui.pages.images_page.ImagePreviewDialog")
@@ -146,7 +147,7 @@ class ImagesPageTest(unittest.TestCase):
 
         self.page.enlarge_button.click()
 
-        mock_dialog_cls.assert_called_once_with(self.internal_image_path, parent=self.page)
+        mock_dialog_cls.assert_called_once_with(self.internal_image_path, parent=self.page, generation_parameters=ANY)
         self.assertEqual(len(self.workspace_manager.current_workspace.images), 1)
         self.assertEqual(
             self.workspace_manager.current_workspace.images[0].file_path,
@@ -202,7 +203,7 @@ class ImagesPageTest(unittest.TestCase):
         self.page.enlarge_button.click()
 
         self.assertEqual(mock_dialog_cls.call_count, 2)
-        mock_dialog_cls.assert_called_with(self.internal_image_path, parent=self.page)
+        mock_dialog_cls.assert_called_with(self.internal_image_path, parent=self.page, generation_parameters=ANY)
         self.assertEqual(mock_dialog_cls.return_value.exec.call_count, 2)
         self.assertEqual(len(self.workspace_manager.current_workspace.images), 1)
 
@@ -306,7 +307,7 @@ class ImagesPageTest(unittest.TestCase):
 
         with patch("src.ui.pages.images_page.ImagePreviewDialog") as mock_dialog_cls:
             self.page.enlarge_button.click()
-            mock_dialog_cls.assert_called_once_with(internal_path, parent=self.page)
+            mock_dialog_cls.assert_called_once_with(internal_path, parent=self.page, generation_parameters=ANY)
 
     def test_multiple_images_each_item_has_its_own_user_role(self):
         second_path = str(Path(self.tmp_dir) / "multi_second.png")
@@ -811,7 +812,7 @@ class ImagesPageGallerySortTest(unittest.TestCase):
         with patch("src.ui.pages.images_page.ImagePreviewDialog") as mock_dialog_cls:
             self.page.enlarge_button.click()
 
-        mock_dialog_cls.assert_called_once_with(internal_first_alpha, parent=self.page)
+        mock_dialog_cls.assert_called_once_with(internal_first_alpha, parent=self.page, generation_parameters=ANY)
 
     # --- Mission 049: "Date du fichier (plus récent d'abord)" ---
 
@@ -1785,6 +1786,95 @@ class ImagesPageContextMenuTest(unittest.TestCase):
             self.assertEqual(call.args[1], "Image introuvable")
             self.assertIn("Kaëlya Dia Identité (4).png", call.args[2])
         self._assert_project_untouched()
+
+
+class ImagesPageGenerationParametersTest(unittest.TestCase):
+    """
+    Mission 189 (EF-03): the preview opened from the Images page receives
+    the image's readable generation parameters. ImagePreviewDialog is
+    replaced by a double: only what the page hands to it is checked here
+    (the panel itself is covered in test_image_preview_dialog.py).
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp_dir, ignore_errors=True)
+        self.folder = Path(self.tmp_dir) / "Projet d'essai é"
+
+        self.event_bus = EventBus()
+        self.workspace_manager = WorkspaceManager(event_bus=self.event_bus)
+        self.workspace_manager.create(self.folder)
+        self.page = ImagesPage(self.workspace_manager)
+
+        self.paths = []
+        for name, size in (("générée é (1).png", (12, 20)), ("importée é.png", (7, 5))):
+            source = str(Path(self.tmp_dir) / name)
+            _make_png(source, *size)
+            self.workspace_manager.add_images([source])
+            self.paths.append(self.workspace_manager.current_workspace.images[-1].file_path)
+        self.generated, self.imported = self.paths
+
+        # Shape of an image recorded before Mission 187: the recorded size
+        # differs from the file's.
+        self.workspace_manager.current_workspace.images[0].generation_metadata = (
+            GenerationMetadata(engine="comfyui", prompt="un renard", seed=42, width=8, height=8)
+        )
+        self.project_bytes = (self.folder / "project.json").read_bytes()
+
+    def _view_for(self, file_path):
+        with patch("src.ui.pages.images_page.ImagePreviewDialog") as mock_dialog_cls:
+            self.page._open_preview(file_path)
+        mock_dialog_cls.assert_called_once()
+        mock_dialog_cls.return_value.exec.assert_called_once()
+        self.assertEqual(mock_dialog_cls.call_args.args[0], file_path)
+        return mock_dialog_cls.call_args.kwargs["generation_parameters"]
+
+    def test_a_generated_image_gets_its_parameters_and_its_real_file_size(self):
+        view = self._view_for(self.generated)
+        values = dict(view.rows)
+
+        self.assertTrue(view.has_parameters)
+        self.assertEqual(view.file_name, "générée é (1).png")
+        self.assertEqual(values["Dimensions du fichier"], "12 × 20 px")
+        self.assertEqual(
+            values["Dimensions enregistrées dans les paramètres"],
+            "8 × 8 px — différentes des dimensions du fichier",
+        )
+        self.assertEqual(values["Moteur"], "ComfyUI")
+        self.assertEqual(values["Prompt"], "un renard")
+        self.assertEqual(values["Checkpoint"], "non renseigné")
+
+    def test_an_imported_image_shows_its_real_file_size_without_parameters(self):
+        view = self._view_for(self.imported)
+
+        self.assertFalse(view.has_parameters)
+        self.assertEqual(dict(view.rows)["Dimensions du fichier"], "7 × 5 px")
+        self.assertIn("Aucune information de génération", view.notice)
+
+    def test_a_missing_file_has_unavailable_dimensions_never_the_recorded_ones(self):
+        os.remove(self.generated)
+
+        values = dict(self._view_for(self.generated).rows)
+
+        self.assertEqual(values["Dimensions du fichier"], "indisponibles (fichier introuvable ou illisible)")
+        self.assertEqual(values["Dimensions enregistrées dans les paramètres"], "8 × 8 px")
+
+    def test_an_unreadable_file_has_unavailable_dimensions(self):
+        Path(self.imported).write_bytes(b"not an image")
+
+        values = dict(self._view_for(self.imported).rows)
+
+        self.assertEqual(values["Dimensions du fichier"], "indisponibles (fichier introuvable ou illisible)")
+
+    def test_opening_the_preview_writes_nothing_and_corrects_nothing(self):
+        metadata = self.workspace_manager.current_workspace.images[0].generation_metadata
+        before = metadata.to_dict()
+
+        self._view_for(self.generated)
+        self._view_for(self.imported)
+
+        self.assertEqual(metadata.to_dict(), before)
+        self.assertEqual((self.folder / "project.json").read_bytes(), self.project_bytes)
 
 
 if __name__ == "__main__":

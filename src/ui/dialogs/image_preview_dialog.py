@@ -5,28 +5,45 @@ from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QHBoxLayout,
     QLabel,
+    QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
+    QWidget,
 )
+
+from src.ui.generation_parameters_text import TITLE as PARAMETERS_TITLE
 
 DEFAULT_WIDTH = 1000
 DEFAULT_HEIGHT = 750
 
 UNAVAILABLE_MESSAGE = "Image indisponible : fichier introuvable ou illisible."
 
+PARAMETERS_PANEL_MIN_WIDTH = 260
+PARAMETERS_PANEL_MAX_WIDTH = 380
+COPY_PARAMETERS_LABEL = "Copier les réglages"
+PARAMETERS_COPIED_MESSAGE = "Réglages copiés dans le presse-papiers."
+
 
 class ImagePreviewDialog(QDialog):
     """
     Mission 015: strictly passive image viewer, shared between
-    ImagesPage and InferencePage's pending preview. Receives only a
-    file_path — never a Domain object, a Manager, or a Page reference —
-    so it has no channel to touch Workspace.images, persistence, or any
-    generation state; visualizing an image can only ever read the file
-    at file_path.
+    ImagesPage, DatasetsPage and InferencePage's pending preview.
+    Receives only a file_path — never a Domain object, a Manager, or a
+    Page reference — so it has no channel to touch Workspace.images,
+    persistence, or any generation state; visualizing an image can only
+    ever read the file at file_path.
+
+    Mission 189: an optional generation_parameters (a
+    GenerationParametersView: already formatted strings, still no Domain
+    object) adds a read-only "Paramètres de génération" panel beside the
+    image, with a "Copier les réglages" button. Without it -- the
+    DatasetsPage and InferencePage callers -- the dialog is built exactly
+    as before, with no panel.
     """
 
-    def __init__(self, file_path: str, parent=None):
+    def __init__(self, file_path: str, parent=None, generation_parameters=None):
         super().__init__(parent)
 
         self.setWindowTitle(Path(file_path).name or file_path)
@@ -65,7 +82,19 @@ class ImagePreviewDialog(QDialog):
         # from the currently displayed pixmap.
         self.image_label.setMinimumSize(1, 1)
 
-        layout.addWidget(self.image_label)
+        self._generation_parameters = generation_parameters
+        self.parameters_panel = None
+        self.parameters_text = None
+        self.copy_parameters_button = None
+        self.copy_status_label = None
+
+        if generation_parameters is None:
+            layout.addWidget(self.image_label)
+        else:
+            content = QHBoxLayout()
+            content.addWidget(self.image_label, 1)
+            content.addWidget(self._build_parameters_panel(generation_parameters))
+            layout.addLayout(content, 1)
 
         if self._source_pixmap is None:
             self.image_label.setText(UNAVAILABLE_MESSAGE)
@@ -99,6 +128,44 @@ class ImagePreviewDialog(QDialog):
             Qt.SmoothTransformation,
         )
         self.image_label.setPixmap(scaled)
+
+    def _build_parameters_panel(self, view):
+        # Mission 189: the text area scrolls on its own, so long prompts
+        # and paths never push the panel's title or its button -- nor the
+        # dialog's own fullscreen button -- out of view.
+        panel = QWidget()
+        panel.setMinimumWidth(PARAMETERS_PANEL_MIN_WIDTH)
+        panel.setMaximumWidth(PARAMETERS_PANEL_MAX_WIDTH)
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(0, 0, 0, 0)
+
+        title = QLabel(PARAMETERS_TITLE)
+        title.setStyleSheet("font-weight:bold;")
+        panel_layout.addWidget(title)
+
+        lines = [f"{label} : {value}" for label, value in view.rows]
+        if view.notice:
+            lines.append(view.notice)
+        self.parameters_text = QPlainTextEdit()
+        self.parameters_text.setReadOnly(True)
+        self.parameters_text.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        self.parameters_text.setPlainText("\n".join(lines))
+        panel_layout.addWidget(self.parameters_text, 1)
+
+        self.copy_parameters_button = QPushButton(COPY_PARAMETERS_LABEL)
+        self.copy_parameters_button.setEnabled(view.has_parameters)
+        self.copy_parameters_button.clicked.connect(self._copy_parameters)
+        panel_layout.addWidget(self.copy_parameters_button)
+
+        self.copy_status_label = QLabel("")
+        panel_layout.addWidget(self.copy_status_label)
+
+        self.parameters_panel = panel
+        return panel
+
+    def _copy_parameters(self):
+        QApplication.clipboard().setText(self._generation_parameters.as_text())
+        self.copy_status_label.setText(PARAMETERS_COPIED_MESSAGE)
 
     def _toggle_fullscreen(self):
         if self.isFullScreen():

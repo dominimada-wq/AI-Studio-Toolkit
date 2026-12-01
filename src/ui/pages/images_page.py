@@ -19,9 +19,11 @@ from PySide6.QtWidgets import (
     QMessageBox,
 )
 
+from src.engines.reference_image import ReferenceImageError, read_oriented_size
 from src.infrastructure import external_open
 from src.managers.workspace_manager import RemovalInspectionError, WorkspaceManagerError
 from src.ui.dialogs.image_preview_dialog import ImagePreviewDialog
+from src.ui.generation_parameters_text import build_generation_parameters
 from src.ui.dialogs.import_collision_dialog import ImportCollisionDialog
 from src.ui.thumbnails import load_thumbnail_icon, file_mtime_sort_key
 
@@ -301,7 +303,32 @@ class ImagesPage(QWidget):
         self._open_preview(item.data(Qt.UserRole))
 
     def _open_preview(self, file_path):
-        ImagePreviewDialog(file_path, parent=self).exec()
+        ImagePreviewDialog(
+            file_path,
+            parent=self,
+            generation_parameters=self._generation_parameters(file_path),
+        ).exec()
+
+    def _generation_parameters(self, file_path):
+        """
+        Mission 189: the readable generation parameters of this gallery
+        image -- the recorded metadata (None for an imported image) and
+        the size read from the file itself (None when it is missing or
+        unreadable; the recorded size never stands in for it). Read only:
+        nothing is written, nothing is corrected.
+        """
+        metadata = None
+        workspace = self.workspace_manager.current_workspace
+        if workspace is not None:
+            for image in workspace.images:
+                if image.file_path == file_path:
+                    metadata = image.generation_metadata
+                    break
+        try:
+            file_size = read_oriented_size(file_path)
+        except ReferenceImageError:
+            file_size = None
+        return build_generation_parameters(Path(file_path).name, file_size, metadata)
 
     # Mission 188 (EF-02): hand an image to another program. The menu acts
     # on the image under the cursor only, whatever else is selected. None

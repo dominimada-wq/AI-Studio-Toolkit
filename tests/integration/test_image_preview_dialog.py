@@ -16,9 +16,11 @@ from unittest.mock import MagicMock, patch
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication, QDialog, QPlainTextEdit, QPushButton
 
+from src.domain.generation_metadata import GenerationMetadata, GenerationReference
 from src.ui.dialogs.image_preview_dialog import ImagePreviewDialog, UNAVAILABLE_MESSAGE
+from src.ui.generation_parameters_text import build_generation_parameters
 
 _app = QApplication.instance() or QApplication([])
 
@@ -341,6 +343,114 @@ class ImagePreviewDialogTest(unittest.TestCase):
         dialog.close()
 
         self.assertFalse(dialog.isVisible())
+
+
+class _FakeClipboard:
+    def __init__(self):
+        self.texts = []
+
+    def setText(self, text):
+        self.texts.append(text)
+
+
+class ImagePreviewDialogGenerationParametersTest(unittest.TestCase):
+    """
+    Mission 189 (EF-03): optional "Paramètres de génération" panel. The
+    dialog stays shared: without the new argument (DatasetsPage and
+    InferencePage) nothing changes. The clipboard is a double.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp_dir, ignore_errors=True)
+        self.image_path = str(Path(self.tmp_dir) / "Kaëlya Dia Identité (4).png")
+        _make_png(self.image_path, 94, 167)
+
+    def _metadata(self, prompt="un renard", reference_path="ref.png"):
+        return GenerationMetadata(
+            engine="comfyui", prompt=prompt, seed=7, width=512, height=512,
+            references=[GenerationReference(path=reference_path, role="pose")],
+            reference_strength=0.75,
+        )
+
+    def _dialog(self, view):
+        dialog = ImagePreviewDialog(self.image_path, generation_parameters=view)
+        self.addCleanup(dialog.close)
+        return dialog
+
+    def test_without_the_argument_the_dialog_has_no_panel_and_no_copy_button(self):
+        dialog = ImagePreviewDialog(self.image_path)
+        self.addCleanup(dialog.close)
+
+        self.assertIsNone(dialog.parameters_panel)
+        self.assertIsNone(dialog.copy_parameters_button)
+        self.assertEqual(
+            [button.text() for button in dialog.findChildren(QPushButton)],
+            ["Plein écran (F11)"],
+        )
+        self.assertEqual(dialog.findChildren(QPlainTextEdit), [])
+        self.assertEqual(dialog.image_label.parent(), dialog)
+
+    def test_the_panel_shows_every_row_including_the_size_warning(self):
+        view = build_generation_parameters("Kaëlya Dia Identité (4).png", (94, 167), self._metadata())
+        dialog = self._dialog(view)
+
+        text = dialog.parameters_text.toPlainText()
+        self.assertTrue(dialog.parameters_text.isReadOnly())
+        self.assertIn("Dimensions du fichier : 94 × 167 px", text)
+        self.assertIn(
+            "Dimensions enregistrées dans les paramètres : 512 × 512 px — différentes des dimensions du fichier",
+            text,
+        )
+        self.assertIn("Checkpoint : non renseigné", text)
+        self.assertTrue(dialog.copy_parameters_button.isEnabled())
+
+    def test_copy_puts_the_full_text_with_warnings_and_not_recorded_mentions(self):
+        view = build_generation_parameters("Kaëlya Dia Identité (4).png", (94, 167), self._metadata())
+        dialog = self._dialog(view)
+        clipboard = _FakeClipboard()
+
+        with patch("src.ui.dialogs.image_preview_dialog.QApplication.clipboard", return_value=clipboard):
+            dialog.copy_parameters_button.click()
+
+        self.assertEqual(clipboard.texts, [view.as_text()])
+        copied = clipboard.texts[0]
+        self.assertTrue(copied.startswith("Paramètres de génération — Kaëlya Dia Identité (4).png"))
+        self.assertIn("différentes des dimensions du fichier", copied)
+        self.assertIn("Taille demandée au moteur : non renseigné", copied)
+        self.assertEqual(dialog.copy_status_label.text(), "Réglages copiés dans le presse-papiers.")
+
+    def test_an_image_without_parameters_shows_its_size_and_cannot_be_copied(self):
+        view = build_generation_parameters("importée.png", (94, 167), None)
+        dialog = self._dialog(view)
+
+        text = dialog.parameters_text.toPlainText()
+        self.assertIn("Dimensions du fichier : 94 × 167 px", text)
+        self.assertIn("Aucune information de génération enregistrée pour cette image.", text)
+        self.assertFalse(dialog.copy_parameters_button.isEnabled())
+
+    def test_long_prompts_and_paths_scroll_without_hiding_the_commands(self):
+        long_prompt = "Kaëlya woman, close-up portrait, " * 300
+        long_path = "J:\\" + "\\dossier très long é" * 40 + "\\référence.png"
+        view = build_generation_parameters(
+            "Kaëlya Dia Identité (4).png", (94, 167),
+            self._metadata(prompt=long_prompt, reference_path=long_path),
+        )
+        dialog = self._dialog(view)
+        dialog.resize(1000, 750)
+        dialog.show()
+        QApplication.processEvents()
+
+        self.assertGreater(dialog.parameters_text.verticalScrollBar().maximum(), 0)
+        dialog_rect = dialog.rect()
+        for widget in (dialog.fullscreen_button, dialog.copy_parameters_button):
+            self.assertTrue(widget.isVisible())
+            top_left = widget.mapTo(dialog, widget.rect().topLeft())
+            bottom_right = widget.mapTo(dialog, widget.rect().bottomRight())
+            self.assertTrue(dialog_rect.contains(top_left) and dialog_rect.contains(bottom_right))
+        self.assertLessEqual(dialog.parameters_panel.width(), 380)
+        self.assertGreater(dialog.image_label.width(), 0)
+        self.assertIsNotNone(dialog.image_label.pixmap())
 
 
 if __name__ == "__main__":
