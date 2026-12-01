@@ -9,6 +9,21 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 
+def _json_type_name(value) -> str:
+    """The JSON name of a decoded value's type, for error messages."""
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, (int, float)):
+        return "a number"
+    if isinstance(value, str):
+        return "a string"
+    if isinstance(value, list):
+        return "an array"
+    if isinstance(value, dict):
+        return "an object"
+    return "null" if value is None else type(value).__name__
+
+
 class WorkspaceStorageError(Exception):
     """
     Raised when a workspace cannot be read from or written to disk, or
@@ -127,7 +142,125 @@ class WorkspaceStorage:
                     f"{file} has a '{key}' value that is not a list"
                 )
 
+        # The nested containers listed in _nested_container_fault() follow
+        # the same rule, one level at a time: absent or null keeps the
+        # historical meaning (empty or default), any other value must have
+        # the expected container type, never judged on truthiness. A wrong
+        # type refuses the whole file -- it is never emptied, defaulted or
+        # repaired, which could lose data on a later save. Only the type of
+        # the container is checked here: elements of the wrong type and
+        # business content keep their existing treatment by the Domain.
+        fault = WorkspaceStorage._nested_container_fault(data)
+        if fault is not None:
+            path, expected, value = fault
+            expected_text = "a list" if expected is list else "an object"
+            found_text = _json_type_name(value)
+            logger.error(
+                "Workspace file %s has a %r value that is not %s (found %s)",
+                file, path, expected_text, found_text,
+            )
+            raise WorkspaceStorageError(
+                f"{file} has a '{path}' value that is not {expected_text} "
+                f"(found {found_text})"
+            )
+
         return data
+
+    @staticmethod
+    def _nested_container_fault(data: dict):
+        """
+        The first nested container whose value is present, not null and
+        not of the expected type, as (path, expected type, value), or None.
+        Fixed order, whatever the order of the keys in the file: settings,
+        then each character in list order and, within it, datasets (each
+        dataset's images then entries), loras (each LoRA's files), prompts,
+        trainings (each training's jobs, then onetrainer_settings, its
+        optimizer_settings and their extra_overrides). Elements that are
+        not objects are skipped here, as the Domain skips them.
+        """
+
+        def check(container, key, expected, path):
+            value = container.get(key)
+            if value is None or isinstance(value, expected):
+                return None
+            return (path, expected, value)
+
+        def first(*faults):
+            for fault in faults:
+                if fault is not None:
+                    return fault
+            return None
+
+        fault = check(data, "settings", dict, "settings")
+        if fault is not None:
+            return fault
+
+        for c_index, character in enumerate(data.get("characters") or []):
+            if not isinstance(character, dict):
+                continue
+            c_path = f"characters[{c_index}]"
+
+            fault = check(character, "datasets", list, f"{c_path}.datasets")
+            if fault is not None:
+                return fault
+            for d_index, dataset in enumerate(character.get("datasets") or []):
+                if not isinstance(dataset, dict):
+                    continue
+                d_path = f"{c_path}.datasets[{d_index}]"
+                fault = first(
+                    check(dataset, "images", list, f"{d_path}.images"),
+                    check(dataset, "entries", dict, f"{d_path}.entries"),
+                )
+                if fault is not None:
+                    return fault
+
+            fault = check(character, "loras", list, f"{c_path}.loras")
+            if fault is not None:
+                return fault
+            for l_index, lora in enumerate(character.get("loras") or []):
+                if not isinstance(lora, dict):
+                    continue
+                fault = check(lora, "files", list, f"{c_path}.loras[{l_index}].files")
+                if fault is not None:
+                    return fault
+
+            fault = check(character, "prompts", list, f"{c_path}.prompts")
+            if fault is not None:
+                return fault
+
+            fault = check(character, "trainings", list, f"{c_path}.trainings")
+            if fault is not None:
+                return fault
+            for t_index, training in enumerate(character.get("trainings") or []):
+                if not isinstance(training, dict):
+                    continue
+                t_path = f"{c_path}.trainings[{t_index}]"
+                fault = first(
+                    check(training, "jobs", list, f"{t_path}.jobs"),
+                    check(training, "onetrainer_settings", dict, f"{t_path}.onetrainer_settings"),
+                )
+                if fault is not None:
+                    return fault
+                settings = training.get("onetrainer_settings")
+                if not isinstance(settings, dict):
+                    continue
+                s_path = f"{t_path}.onetrainer_settings"
+                fault = check(settings, "optimizer_settings", dict, f"{s_path}.optimizer_settings")
+                if fault is not None:
+                    return fault
+                optimizer = settings.get("optimizer_settings")
+                if isinstance(optimizer, dict):
+                    fault = check(
+                        optimizer, "extra_overrides", dict,
+                        f"{s_path}.optimizer_settings.extra_overrides",
+                    )
+                    if fault is not None:
+                        return fault
+                fault = check(settings, "extra_overrides", dict, f"{s_path}.extra_overrides")
+                if fault is not None:
+                    return fault
+
+        return None
 
     @staticmethod
     def save(folder, data: dict) -> None:

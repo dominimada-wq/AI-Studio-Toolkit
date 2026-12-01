@@ -28,6 +28,14 @@ that older files may still carry). RecursionError, the other ValueError
 cases and a file modified while it is read are not covered either. The
 frequency and the origin of badly typed values are not established.
 
+Since Mission 190, settings and the nested containers of a character
+(datasets, loras, prompts, trainings and the containers inside them)
+are checked by WorkspaceStorage.load() too: their refusal is verified in
+test_workspace_nested_collection_containers.py, not here. The cases of
+OUT_OF_SCOPE_PAYLOADS below that concerned them were removed; the others
+(name, version, keys of older files, elements of a list) stay out of
+scope and are still verified as not refused.
+
 Every test below is one of two kinds:
 
 * "Unchanged": behaviour that is the same before and after this mission
@@ -140,16 +148,15 @@ REPRESENTATIVE_REFUSED = ("empty object", "object with a string value", "one")
 PAIR_FAULTY_VALUES = ("abc", 1)
 
 # Fields that the storage does not examine: it must return the object.
+#
+# Three cases were out of the scope of Mission 179 and are now checked by
+# Mission 190, so they were removed from this list: "settings is a
+# string", "nested datasets of a character is a string" and "nested
+# loras of a character is an integer". Their refusal is verified in
+# test_workspace_nested_collection_containers.py.
 OUT_OF_SCOPE_PAYLOADS = {
-    "settings is a string": {"settings": "x"},
     "name is an integer": {"name": 5},
     "version is a list": {"version": ["0.4"]},
-    "nested datasets of a character is a string": {
-        "characters": [{"character_id": "c1", "name": "A", "datasets": "abc"}]
-    },
-    "nested loras of a character is an integer": {
-        "characters": [{"character_id": "c1", "name": "A", "loras": 42}]
-    },
     "keys that older files may carry, with any type": {
         "datasets": "junk", "loras": 5, "training": {"stale": 1}
     },
