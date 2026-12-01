@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from src.core.event_bus import EventBus
@@ -35,12 +35,19 @@ from src.ui.dialogs.training_artifacts_dialog import (
     COLUMNS,
     ELIGIBLE_LABEL,
     ELIGIBLE_NONE_NOTE,
+    DETAIL_STRETCH,
     INFORMATIVE_NOTICE,
+    JOB_COLUMN,
     NO_PROJECT_MESSAGE,
     PROJECT_CHANGED_MESSAGE,
+    PROTECTION_COLUMN,
+    PROTECTION_COLUMN_CHARS,
+    TABLE_STRETCH,
     TITLE,
     TrainingArtifactsDialog,
     format_size,
+    initial_window_size,
+    minimum_heights,
 )
 from tests.integration.test_training_artifacts_analysis import _Project, _job
 from tests.integration.test_training_artifacts_scan import make_job, snapshot
@@ -189,12 +196,77 @@ class PresentationTest(_DialogTest):
         dialog.table.clearSelection()
         self.assertEqual(dialog.detail_text.toPlainText(), "")
 
+    def test_every_cell_shows_its_full_text_on_hover(self):
+        dialog = self._dialog()
+        wait_until(lambda: dialog.analysis is not None)
+        dialog.table.sortItems(COLUMNS.index("Total"), Qt.DescendingOrder)
+        jobs = {job.job_id: job for job in dialog.analysis.jobs}
+
+        for row in range(dialog.table.rowCount()):
+            job = jobs[dialog.table.item(row, JOB_COLUMN).data(Qt.UserRole)]
+            self.assertEqual(dialog.table.item(row, JOB_COLUMN).toolTip(), job.job_id)
+            self.assertEqual(dialog.table.item(row, PROTECTION_COLUMN).toolTip(), "; ".join(job.reasons))
+            for column in range(len(COLUMNS)):
+                if column != JOB_COLUMN:
+                    item = dialog.table.item(row, column)
+                    self.assertEqual(item.toolTip(), item.text())
+            dialog.table.selectRow(row)
+            self.assertIn(f"Raisons : {'; '.join(job.reasons)}", dialog.detail_text.toPlainText())
+
+    def test_the_protection_column_is_capped_and_elided(self):
+        dialog = self._dialog()
+        wait_until(lambda: dialog.analysis is not None)
+        cap = dialog.fontMetrics().averageCharWidth() * PROTECTION_COLUMN_CHARS
+
+        self.assertEqual(dialog.table.columnWidth(PROTECTION_COLUMN), cap)
+        self.assertEqual(dialog.table.textElideMode(), Qt.ElideRight)
+
     def test_format_size(self):
         self.assertEqual(format_size(None), "indisponible")
         self.assertEqual(format_size(0), "0 o")
         self.assertEqual(format_size(1_500), "2 ko")
         self.assertEqual(format_size(198_000_000), "198 Mo")
         self.assertEqual(format_size(21_390_000_000), "21,39 Go")
+
+
+class LayoutTest(_DialogTest):
+    """Window size and table / detail split (the offscreen screen is a
+    small one: its font is wider than Windows' Segoe UI)."""
+
+    def test_initial_size_is_a_capped_share_of_the_screen(self):
+        self.assertEqual(initial_window_size(QSize(1920, 1040)), QSize(1400, 936))
+        self.assertEqual(initial_window_size(QSize(1280, 680)), QSize(1152, 612))
+        self.assertEqual(initial_window_size(QSize(800, 600)), QSize(720, 540))
+
+    def test_minimum_heights_never_exceed_a_share_of_the_screen(self):
+        self.assertEqual(minimum_heights(20, 2000), (120, 160))
+        self.assertEqual(minimum_heights(20, 1040), (120, 124))
+        self.assertEqual(minimum_heights(20, 600), (72, 72))
+
+    def test_the_window_fits_the_screen_with_its_buttons(self):
+        dialog = self._dialog()
+        dialog.show()
+        wait_until(lambda: dialog.analysis is not None)
+        available = QApplication.primaryScreen().availableGeometry().size()
+
+        self.assertLessEqual(dialog.width(), available.width())
+        self.assertLessEqual(dialog.height(), available.height())
+        self.assertLessEqual(dialog.minimumSizeHint().width(), available.width())
+        self.assertLessEqual(dialog.minimumSizeHint().height(), available.height())
+        for button in (dialog.refresh_button, dialog.cancel_button, dialog.close_button):
+            self.assertTrue(dialog.rect().contains(button.geometry()), button.text())
+
+    def test_the_table_gets_more_height_than_the_detail(self):
+        dialog = self._dialog()
+        dialog.resize(1400, 936)
+        dialog.show()
+        wait_until(lambda: dialog.analysis is not None)
+
+        table, detail = dialog.splitter.sizes()
+        self.assertGreater(table, detail)
+        self.assertAlmostEqual(table / detail, TABLE_STRETCH / DETAIL_STRETCH, delta=0.2)
+        self.assertGreaterEqual(detail, dialog.detail_text.minimumHeight())
+        self.assertFalse(dialog.splitter.childrenCollapsible())
 
 
 class LifecycleTest(_DialogTest):

@@ -15,7 +15,8 @@ import threading
 import time
 from typing import Callable, Optional
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, QSize, Qt, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -90,8 +91,42 @@ COLUMNS = [
     "Protection",
 ]
 
+PROTECTION_COLUMN = COLUMNS.index("Protection")
+JOB_COLUMN = COLUMNS.index("Job")
+
+# Window size: a share of the screen's available area, capped, so the
+# window fits small screens and Windows display scaling.
+SCREEN_SHARE = 0.9
+MAX_WINDOW_SIZE = QSize(1400, 950)
+# Table / detail split of the splitter height, and their minimum heights
+# (in text lines), each also capped to a share of the available height so
+# they never push the window or its buttons off a small screen.
+TABLE_STRETCH, DETAIL_STRETCH = 2, 1
+TABLE_MIN_LINES, DETAIL_MIN_LINES = 5, 8
+MIN_HEIGHT_SCREEN_SHARE = 0.12
+# Width cap of the Protection column, in average characters; longer text
+# is elided ("…") and stays readable in the tooltip and the detail.
+PROTECTION_COLUMN_CHARS = 48
+
 _LIVE_WORKERS = set()
 _LIVE_LOCK = threading.Lock()
+
+
+def initial_window_size(available: QSize) -> QSize:
+    return QSize(
+        min(MAX_WINDOW_SIZE.width(), int(available.width() * SCREEN_SHARE)),
+        min(MAX_WINDOW_SIZE.height(), int(available.height() * SCREEN_SHARE)),
+    )
+
+
+def minimum_heights(line_height: int, available_height: int):
+    """(table, detail) minimum heights: a few lines of text, never more
+    than a small share of the available screen height."""
+    cap = int(available_height * MIN_HEIGHT_SCREEN_SHARE)
+    return (
+        min((TABLE_MIN_LINES + 1) * line_height, cap),  # + the header row
+        min(DETAIL_MIN_LINES * line_height, cap),
+    )
 
 
 def format_size(size) -> str:
@@ -207,7 +242,9 @@ class TrainingArtifactsDialog(QDialog):
     ):
         super().__init__(parent)
         self.setWindowTitle(TITLE)
-        self.resize(1200, 720)
+        screen = (parent.screen() if parent is not None else None) or QGuiApplication.primaryScreen()
+        available = screen.availableGeometry().size() if screen is not None else QSize(1280, 720)
+        self.resize(initial_window_size(available))
 
         if analyse is None:
             def analyse(should_cancel, progress):
@@ -240,6 +277,9 @@ class TrainingArtifactsDialog(QDialog):
         self.free_space_label = QLabel("")
         self.analysed_at_label = QLabel("")
         self.counts_label = QLabel("")
+        # Long values wrap instead of widening the window past a small screen.
+        for label in (self.project_label, self.free_space_label, self.analysed_at_label, self.counts_label):
+            label.setWordWrap(True)
         self.general_form.addRow("Projet :", self.project_label)
         self.general_form.addRow("Emplacement :", self.location_label)
         self.general_form.addRow("Espace libre du disque :", self.free_space_label)
@@ -262,6 +302,10 @@ class TrainingArtifactsDialog(QDialog):
             value.setWordWrap(True)
             self.summary_labels[key] = value
             self.summary_form.addRow(label, value)
+        # On a narrow window a value goes under its label instead of
+        # widening the window past the screen.
+        for form in (self.general_form, self.summary_form):
+            form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         layout.addLayout(self.summary_form)
 
         splitter = QSplitter(Qt.Vertical)
@@ -276,6 +320,15 @@ class TrainingArtifactsDialog(QDialog):
         self.detail_text = QPlainTextEdit()
         self.detail_text.setReadOnly(True)
         splitter.addWidget(self.detail_text)
+        line_height = self.fontMetrics().lineSpacing() + 6
+        table_min, detail_min = minimum_heights(line_height, available.height())
+        self.table.setMinimumHeight(table_min)
+        self.detail_text.setMinimumHeight(detail_min)
+        splitter.setChildrenCollapsible(False)
+        splitter.setStretchFactor(0, TABLE_STRETCH)
+        splitter.setStretchFactor(1, DETAIL_STRETCH)
+        splitter.setSizes([TABLE_STRETCH * 1000, DETAIL_STRETCH * 1000])
+        self.splitter = splitter
         layout.addWidget(splitter, 1)
 
         self.status_label = QLabel("")
@@ -440,11 +493,17 @@ class TrainingArtifactsDialog(QDialog):
             ]
             for column, (text, key) in enumerate(cells):
                 item = _SortableItem(text, key)
+                # Full text on hover: the complete job identifier and every
+                # protection reason (also shown in the detail).
+                item.setToolTip(job.job_id if column == JOB_COLUMN else text)
                 if column == 0:
                     item.setData(Qt.UserRole + 1, row)
                 self.table.setItem(row, column, item)
         self.table.setSortingEnabled(True)
         self.table.resizeColumnsToContents()
+        protection_cap = self.fontMetrics().averageCharWidth() * PROTECTION_COLUMN_CHARS
+        if self.table.columnWidth(PROTECTION_COLUMN) > protection_cap:
+            self.table.setColumnWidth(PROTECTION_COLUMN, protection_cap)
 
         status = "Analyse terminée."
         if analysis.partial:
