@@ -1469,6 +1469,53 @@ class SettingsPageNavigationTest(unittest.TestCase):
         self.assertEqual(self.page.comfyui_url_edit.text(), "http://switch-test:8188")
 
 
+class SettingsPageDiskSpaceSectionTest(unittest.TestCase):
+    """
+    Mission 191: the "Espace disque" category only opens the read-only
+    training artifacts window through the callable its owner provides;
+    without it the page is built exactly as before.
+    """
+
+    def _page(self, **kwargs):
+        tmp_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp_dir, ignore_errors=True)
+        event_bus = EventBus()
+        workspace_manager = WorkspaceManager(event_bus=event_bus)
+        return SettingsPage(
+            SettingsManager(workspace_manager),
+            ApplicationSettingsManager(storage_directory=Path(tmp_dir) / "AppSettings", event_bus=event_bus),
+            **kwargs,
+        )
+
+    @staticmethod
+    def _labels(page):
+        return [page.settings_nav_list.item(row).text() for row in range(page.settings_nav_list.count())]
+
+    def test_without_the_callable_nothing_is_added(self):
+        page = self._page()
+
+        self.assertNotIn("Espace disque", self._labels(page))
+        self.assertIsNone(page.disk_space_button)
+
+    def test_with_the_callable_the_section_opens_the_window(self):
+        calls = []
+        page = self._page(open_training_artifacts_analysis=lambda: calls.append(1))
+        labels = self._labels(page)
+
+        self.assertEqual(labels[-1], "Espace disque")
+        without = self._page()
+        self.assertEqual(labels[:-1], self._labels(without))
+        self.assertEqual(page.settings_stack.count(), without.settings_stack.count() + 1)
+        page.settings_nav_list.setCurrentRow(len(labels) - 1)
+        self.assertIn(page.disk_space_button, page.settings_stack.currentWidget().findChildren(QPushButton))
+        self.assertEqual(page.disk_space_button.text(), "Analyser l'espace des entraînements…")
+        self.assertEqual(calls, [])
+
+        page.disk_space_button.click()
+
+        self.assertEqual(calls, [1])
+
+
 class SettingsPageForgeLifecycleTest(unittest.TestCase):
     """
     Mission 119: Start/Stop delegate entirely to forge_lifecycle_manager

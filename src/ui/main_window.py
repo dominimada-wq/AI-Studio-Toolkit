@@ -89,6 +89,7 @@ from src.ui.toolbar import MainToolBar
 from src.ui.statusbar import MainStatusBar
 from src.ui.menubar import MainMenuBar
 
+from src.ui.dialogs.training_artifacts_dialog import TITLE as TRAINING_ARTIFACTS_TITLE, TrainingArtifactsDialog
 from src.ui.pages.dashboard_page import DashboardPage
 from src.ui.pages.characters_page import CharactersPage
 from src.ui.pages.images_page import ImagesPage
@@ -332,6 +333,7 @@ class MainWindow(QMainWindow):
             self.settings_manager, self.application_settings_manager,
             comfyui_lifecycle_manager=self.comfyui_lifecycle_manager,
             forge_lifecycle_manager=self.forge_lifecycle_manager,
+            open_training_artifacts_analysis=self.open_training_artifacts_analysis,
         )
 
         # Mission 017: Dashboard quick-action buttons wired directly to
@@ -752,6 +754,27 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"Projet ouvert : {workspace.name}"
         )
+
+    def open_training_artifacts_analysis(self):
+        """
+        Mission 191: opens the read-only analysis of the space taken by the
+        open project's training intermediate files (Settings > Espace
+        disque). Nothing is written, deleted or moved.
+        """
+        if not self.workspace_manager.opened:
+            QMessageBox.information(
+                self,
+                TRAINING_ARTIFACTS_TITLE,
+                "Ouvrez un projet pour analyser l'espace occupé par ses entraînements.",
+            )
+            return
+        dialog = TrainingArtifactsDialog(
+            self.workspace_manager,
+            self.training_manager,
+            self.lora_library_manager,
+            parent=self,
+        )
+        dialog.exec()
 
     def save_project(self):
 

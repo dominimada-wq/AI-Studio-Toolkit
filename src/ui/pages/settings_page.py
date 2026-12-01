@@ -78,8 +78,15 @@ class SettingsPage(QWidget):
         application_settings_manager,
         comfyui_lifecycle_manager=None,
         forge_lifecycle_manager=None,
+        open_training_artifacts_analysis=None,
     ):
         super().__init__()
+
+        # Mission 191: optional callable opening the read-only analysis of
+        # the space taken by the trainings' intermediate files. Without it
+        # (every SettingsPage built outside MainWindow), no "Espace disque"
+        # category is added and the page is built exactly as before.
+        self._open_training_artifacts_analysis = open_training_artifacts_analysis
 
         self.settings_manager = settings_manager
         self.application_settings_manager = application_settings_manager
@@ -594,6 +601,32 @@ class SettingsPage(QWidget):
 
         add_settings_page("AI Assistants", ai_assistants_page)
 
+        # --- Espace disque (Mission 191) ---
+        #
+        # One more add_settings_page() call, as the mechanism above
+        # intends: a short section opening a separate, read-only window.
+        self.disk_space_button = None
+        if self._open_training_artifacts_analysis is not None:
+            disk_space_page = QWidget()
+            disk_space_layout = QVBoxLayout(disk_space_page)
+            disk_space_title = QLabel("Espace occupé par les entraînements")
+            disk_space_title.setStyleSheet("font-weight:bold;")
+            disk_space_layout.addWidget(disk_space_title)
+            disk_space_text = QLabel(
+                "Analyse informative de l'espace occupé par les fichiers intermédiaires des "
+                "entraînements du projet ouvert (points de reprise de OneTrainer, caches, copies "
+                "du dataset, journaux) : espace libre du disque, volumes protégés et volumes "
+                "potentiellement récupérables, avec les raisons de chaque protection. "
+                "Aucun fichier n'est supprimé, déplacé ni modifié."
+            )
+            disk_space_text.setWordWrap(True)
+            disk_space_layout.addWidget(disk_space_text)
+            self.disk_space_button = QPushButton("Analyser l'espace des entraînements…")
+            self.disk_space_button.clicked.connect(self._on_disk_space_button_clicked)
+            disk_space_layout.addWidget(self.disk_space_button)
+            disk_space_layout.addStretch()
+            add_settings_page("Espace disque", disk_space_page)
+
         self.settings_nav_list.currentRowChanged.connect(self._on_settings_nav_row_changed)
         self.settings_nav_list.setCurrentRow(0)
 
@@ -640,6 +673,12 @@ class SettingsPage(QWidget):
         # are already loaded by the time this Page is constructed — this
         # populates the section immediately, it is not a reactive refresh.
         self.update_application_settings()
+
+    def _on_disk_space_button_clicked(self):
+        # Mission 191: the window is built by its owner (MainWindow), which
+        # holds the managers; this page only asks for it to be opened.
+        if self._open_training_artifacts_analysis is not None:
+            self._open_training_artifacts_analysis()
 
     def _on_settings_nav_row_changed(self, row):
         # Mission 118: header rows (Training, Local Image Generation) are
