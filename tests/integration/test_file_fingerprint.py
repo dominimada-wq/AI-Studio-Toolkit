@@ -232,6 +232,38 @@ class ChangeDuringTheReadTest(_TempFileCase):
                 compute_fingerprint(self.path)
 
 
+class ShortReadTest(_TempFileCase):
+    def test_fewer_bytes_than_announced_give_no_fingerprint_even_if_the_state_is_unchanged(self):
+        # The file looks untouched (same size and date before, during and
+        # after) but the stream ends early: the bytes counted are the last
+        # safeguard, so no fingerprint is returned for a partial read.
+        real_open = open
+
+        class _EarlyEnd:
+            def __init__(self, handle):
+                self._handle = handle
+                self._reads = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self._handle.close()
+
+            def fileno(self):
+                return self._handle.fileno()
+
+            def read(self, size):
+                self._reads += 1
+                if self._reads > 3:
+                    return b""
+                return self._handle.read(size)
+
+        with mock.patch("builtins.open", lambda *a, **k: _EarlyEnd(real_open(*a, **k))):
+            with self.assertRaises(FileChangedError):
+                compute_fingerprint(self.path, chunk_size=SMALL_CHUNK)
+
+
 class CancellationTest(_TempFileCase):
     def test_cancelling_returns_nothing_and_releases_the_file(self):
         calls = {"n": 0}
