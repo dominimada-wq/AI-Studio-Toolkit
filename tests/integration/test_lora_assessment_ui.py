@@ -371,6 +371,19 @@ class AppraisalWindowTest(_PageCase):
         for button in (dialog.confirm_button, dialog.close_button):
             self.assertTrue(dialog.rect().contains(button.geometry()), button.text())
 
+    def test_the_recap_keeps_its_comma_and_groups_the_size_by_thousands(self):
+        self.assertEqual(assessment_module.format_octets(198020960), "198 020 960 octets")
+        self.assertEqual(assessment_module.format_octets(7), "7 octets")
+        job = self._job()
+        dialog = self._ready(job)
+        dialog.radios[ASSESSMENT_VALIDATED].setChecked(True)
+        recap = dialog.recap_label.text()
+        size = f"{len(LORA_BYTES):,}".replace(",", " ")
+        # "(<size> octets, SHA-256 xxxxxxxxxxxx…)": one comma, one space.
+        self.assertIn(f"({size} octets, SHA-256 {dialog._fingerprint.sha256[:12]}…)", recap)
+        self.assertNotIn("octets  ", recap)
+        self.assertIn(f"Fichier évalué : {size} octets, modifié le", dialog.fingerprint_label.text())
+
     def test_the_meaning_of_an_appraisal_is_always_visible_and_there_is_no_deletion(self):
         dialog = self._dialog(self._job())
         self.assertEqual(dialog.meaning_label.text(), APPRAISAL_MEANING)

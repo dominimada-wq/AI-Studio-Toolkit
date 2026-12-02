@@ -83,6 +83,11 @@ def initial_width(available: QSize) -> int:
     return min(PREFERRED_WIDTH, int(available.width() * SCREEN_SHARE))
 
 
+def format_octets(size: int) -> str:
+    """198020960 -> "198 020 960 octets" (thousands grouped by spaces)."""
+    return f"{size:,}".replace(",", " ") + " octets"
+
+
 def _format_mtime(mtime_ns: int) -> str:
     return time.strftime("%d/%m/%Y %H:%M:%S", time.localtime(mtime_ns / 1_000_000_000))
 
@@ -251,8 +256,8 @@ class LoraAssessmentDialog(QDialog):
         self._fingerprint = fingerprint
         short = fingerprint.sha256[:16] + "…"
         self.fingerprint_label.setText(
-            f"Fichier évalué : {fingerprint.size:,} octets".replace(",", " ")
-            + f", modifié le {_format_mtime(fingerprint.mtime_ns)}, SHA-256 {short}"
+            f"Fichier évalué : {format_octets(fingerprint.size)}"
+            f", modifié le {_format_mtime(fingerprint.mtime_ns)}, SHA-256 {short}"
         )
         self.fingerprint_label.setToolTip(f"SHA-256 complet : {fingerprint.sha256}")
         self._refresh_state()
@@ -304,8 +309,8 @@ class LoraAssessmentDialog(QDialog):
             if self._fingerprint is not None:
                 self.recap_label.setText(
                     f"Vous allez enregistrer « {STATUS_LABELS[selected]} » pour ce fichier "
-                    f"({self._fingerprint.size:,} octets, SHA-256 {self._fingerprint.sha256[:12]}…). "
-                    .replace(",", " ") + APPRAISAL_MEANING
+                    f"({format_octets(self._fingerprint.size)}, "
+                    f"SHA-256 {self._fingerprint.sha256[:12]}…). " + APPRAISAL_MEANING
                 )
             else:
                 self.recap_label.setText("")
