@@ -6732,6 +6732,12 @@ class TrainingJobDomainRoundTripTest(unittest.TestCase):
                 "expected_output_path": "", "final_output_path": "",
                 "created_at": 0.0, "ended_at": 0.0, "error_message": "",
                 "imported_lora_id": "",
+                # Mission 192: the five appraisal fields, all empty by
+                # default ("not assessed"); the exact shape is otherwise
+                # unchanged.
+                "validation_status": "", "validation_at": 0.0,
+                "validated_file_size": 0, "validated_file_mtime_ns": 0,
+                "validated_file_sha256": "",
             },
         )
 

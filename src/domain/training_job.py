@@ -50,6 +50,27 @@ class TrainingJob:
     # populated by Mission 100.
     imported_lora_id: str = ""
 
+    # The user's explicit appraisal of this job's final LoRA. "" means no
+    # decision was ever recorded ("not assessed"): it is also what every
+    # job saved before this field existed reads as, and it is never
+    # inferred from the job's success, its import or its age. The Domain
+    # stores whatever string it is given; the values the Toolkit writes
+    # and understands are defined by the Manager that records them.
+    validation_status: str = ""
+
+    # Epoch seconds of the last explicit decision, 0.0 meaning "no
+    # decision recorded".
+    validation_at: float = 0.0
+
+    # Fingerprint of the file the decision was made on, taken while the
+    # file was read in full: size in bytes, modification time in
+    # nanoseconds and SHA-256. All three are empty/zero when no decision
+    # is recorded. A size and date match alone is only a quick check
+    # that nothing seems to have changed; it never proves the content.
+    validated_file_size: int = 0
+    validated_file_mtime_ns: int = 0
+    validated_file_sha256: str = ""
+
     def to_dict(self) -> dict:
         return {
             "job_id": self.job_id,
@@ -61,6 +82,11 @@ class TrainingJob:
             "ended_at": self.ended_at,
             "error_message": self.error_message,
             "imported_lora_id": self.imported_lora_id,
+            "validation_status": self.validation_status,
+            "validation_at": self.validation_at,
+            "validated_file_size": self.validated_file_size,
+            "validated_file_mtime_ns": self.validated_file_mtime_ns,
+            "validated_file_sha256": self.validated_file_sha256,
         }
 
     @classmethod
@@ -75,4 +101,26 @@ class TrainingJob:
             ended_at=data.get("ended_at", 0.0),
             error_message=data.get("error_message", ""),
             imported_lora_id=data.get("imported_lora_id", ""),
+            validation_status=_text(data.get("validation_status")),
+            validation_at=_number(data.get("validation_at"), 0.0),
+            validated_file_size=_integer(data.get("validated_file_size")),
+            validated_file_mtime_ns=_integer(data.get("validated_file_mtime_ns")),
+            validated_file_sha256=_text(data.get("validated_file_sha256")),
         )
+
+
+def _text(value) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _integer(value) -> int:
+    # bool is an int subclass: a stray `true` must not read as 1.
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value
+
+
+def _number(value, default: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    return float(value)
