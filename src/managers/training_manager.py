@@ -10,7 +10,9 @@ from src.core.event_bus import EventBus
 from src.domain.training import Training
 from src.domain.training_job import TrainingJob
 from src.engines.onetrainer_config import build_training_config
+from src.infrastructure.storage.file_fingerprint import FileFingerprint
 from src.infrastructure.storage.workspace_storage import WorkspaceStorage, WorkspaceStorageError
+from src.managers.lora_assessment import ASSESSMENT_DECISIONS, ASSESSMENT_NONE
 from src.utils.base_model_source import InvalidBaseModelSourceError, validate_base_model_source
 from src.managers.character_manager import (
     CharacterManager,
@@ -1403,6 +1405,108 @@ class TrainingManager:
             self._workspace_manager.save()
         except WorkspaceManagerError:
             job.imported_lora_id = previous
+            raise
+
+        return True
+
+    def set_job_validation(
+        self,
+        job_id: str,
+        status: str,
+        fingerprint: FileFingerprint,
+        at: Optional[float] = None,
+    ) -> bool:
+        """
+        Records the user's explicit appraisal of a succeeded job's final
+        LoRA, with the date of the decision and the fingerprint of the
+        file it was made on. The appraisal never changes anything else:
+        not the job's state, its output path, its import link, nor the
+        protection of any file. Returns False for an unknown job or when
+        the same status with the same fingerprint is already recorded
+        (strictly idempotent: no save, no date change).
+
+        `fingerprint` is computed by the caller from a stable read of the
+        file (see file_fingerprint); this method does not look at the file.
+        Raises TrainingJobError for a status that is not one of
+        ASSESSMENT_DECISIONS or for a job that did not succeed. If the
+        save fails, the previous appraisal is restored before the
+        exception is re-raised. No event is published.
+        """
+        if status not in ASSESSMENT_DECISIONS:
+            raise TrainingJobError(f"Unknown appraisal status: {status!r}")
+
+        job = self._find_job(job_id)
+        if job is None:
+            return False
+        if job.state != TRAINING_JOB_STATE_SUCCEEDED:
+            raise TrainingJobError(
+                f"Only a succeeded job can be appraised (job {job_id!r} is {job.state!r})"
+            )
+
+        if (
+            job.validation_status == status
+            and job.validated_file_size == fingerprint.size
+            and job.validated_file_mtime_ns == fingerprint.mtime_ns
+            and job.validated_file_sha256 == fingerprint.sha256
+        ):
+            return False
+
+        return self._store_job_appraisal(
+            job,
+            status,
+            time.time() if at is None else at,
+            fingerprint.size,
+            fingerprint.mtime_ns,
+            fingerprint.sha256,
+        )
+
+    def clear_job_validation(self, job_id: str) -> bool:
+        """
+        Withdraws the user's appraisal: the job goes back to "not
+        assessed", exactly like a job that was never judged, and no
+        history of the previous decision is kept. Needs no file. Returns
+        False for an unknown job or when nothing is recorded. Same
+        rollback on a failed save; no event is published.
+        """
+        job = self._find_job(job_id)
+        if job is None:
+            return False
+        if (
+            job.validation_status == ASSESSMENT_NONE
+            and job.validation_at == 0.0
+            and job.validated_file_size == 0
+            and job.validated_file_mtime_ns == 0
+            and job.validated_file_sha256 == ""
+        ):
+            return False
+        return self._store_job_appraisal(job, ASSESSMENT_NONE, 0.0, 0, 0, "")
+
+    def _store_job_appraisal(self, job, status, at, size, mtime_ns, sha256) -> bool:
+        previous = (
+            job.validation_status,
+            job.validation_at,
+            job.validated_file_size,
+            job.validated_file_mtime_ns,
+            job.validated_file_sha256,
+        )
+        (
+            job.validation_status,
+            job.validation_at,
+            job.validated_file_size,
+            job.validated_file_mtime_ns,
+            job.validated_file_sha256,
+        ) = (status, at, size, mtime_ns, sha256)
+
+        try:
+            self._workspace_manager.save()
+        except WorkspaceManagerError:
+            (
+                job.validation_status,
+                job.validation_at,
+                job.validated_file_size,
+                job.validated_file_mtime_ns,
+                job.validated_file_sha256,
+            ) = previous
             raise
 
         return True
