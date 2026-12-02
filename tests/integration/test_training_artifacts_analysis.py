@@ -24,15 +24,15 @@ from src.managers import training_artifacts_analysis as analysis_module
 from src.managers.character_manager import CharacterManager
 from src.managers.training_artifacts_analysis import (
     BUCKET_ANOMALY,
-    BUCKET_AWAITING_VALIDATION,
+    BUCKET_RETENTION_PENDING,
     BUCKET_STATE_PROTECTED,
     NoProjectOpenError,
-    REASON_AWAITING_VALIDATION,
     REASON_FINAL_ELSEWHERE,
     REASON_FINAL_MISSING,
     REASON_INCOMPLETE_POINT,
     REASON_MISSING_FOLDER,
     REASON_ORPHAN,
+    REASON_RETENTION_NOT_ASSESSED,
     REASON_SHARED_PATH,
     REASON_STATE_UNRECOGNIZED,
     REASON_UNSAFE_PATH,
@@ -149,10 +149,10 @@ class ProtectionPolicyTest(_AnalysisTest):
         analysis = self._analyse(_FakeLibrary({"lib-1"}))
         jobs = self._by_job(analysis)
 
-        self.assertEqual(jobs["ok"].bucket, BUCKET_AWAITING_VALIDATION)
-        self.assertEqual(jobs["ok"].reasons, [REASON_AWAITING_VALIDATION])
+        self.assertEqual(jobs["ok"].bucket, BUCKET_RETENTION_PENDING)
+        self.assertEqual(jobs["ok"].reasons, [REASON_RETENTION_NOT_ASSESSED])
         self.assertTrue(jobs["ok"].imported)
-        self.assertEqual(jobs["notimported"].bucket, BUCKET_AWAITING_VALIDATION)
+        self.assertEqual(jobs["notimported"].bucket, BUCKET_RETENTION_PENDING)
         self.assertFalse(jobs["notimported"].imported)
         for jid, reason in (("nofinal", REASON_FINAL_MISSING), ("emptyfinal", REASON_FINAL_MISSING),
                             ("elsewhere", REASON_FINAL_ELSEWHERE), ("weird", REASON_STATE_UNRECOGNIZED)):
@@ -160,12 +160,13 @@ class ProtectionPolicyTest(_AnalysisTest):
             self.assertEqual(jobs[jid].reasons, [reason], jid)
         for jid in ("failed", "cancelled", "unknown", "running", "starting"):
             self.assertEqual(jobs[jid].bucket, BUCKET_STATE_PROTECTED, jid)
-        self.assertEqual(jobs["withincomplete"].bucket, BUCKET_AWAITING_VALIDATION)
+        self.assertEqual(jobs["withincomplete"].bucket, BUCKET_RETENTION_PENDING)
         self.assertIn(REASON_INCOMPLETE_POINT, jobs["withincomplete"].reasons)
         self.assertEqual(jobs["withincomplete"].incomplete_backup_count, 1)
 
-        # No validation mechanism: nothing is ever validated or eligible.
-        self.assertTrue(all(job.validated is None for job in analysis.jobs))
+        # No job of this project was ever appraised, and no rule makes a
+        # backup point eligible: nothing is eligible.
+        self.assertTrue(all(job.assessment == "" for job in analysis.jobs))
         self.assertEqual(analysis.eligible_now, 0)
         self.assertTrue(all(job.eligible == 0 for job in analysis.jobs))
 
@@ -174,19 +175,20 @@ class ProtectionPolicyTest(_AnalysisTest):
         self.assertEqual({j.job_id: j.state for t in self.training_manager.trainings for j in t.jobs}, states_before)
         self.assertEqual(self.events, [])
 
-    def test_the_four_buckets_add_up_to_the_backup_total(self):
+    def test_the_five_buckets_add_up_to_the_backup_total(self):
         self._open(self._build())
 
         analysis = self._analyse()
 
         self.assertEqual(analysis.backups_total, 12 * POINT + 4)
         self.assertEqual(
-            analysis.state_protected + analysis.awaiting_validation + analysis.eligible_now + analysis.anomaly_backups,
+            analysis.state_protected + analysis.retention_pending + analysis.unsatisfactory_protected
+            + analysis.eligible_now + analysis.anomaly_backups,
             analysis.backups_total,
         )
         self.assertEqual(analysis.state_protected, 5 * POINT)
-        self.assertEqual(analysis.awaiting_validation, 3 * POINT)
-        self.assertEqual(analysis.recoverable_after_validation, analysis.awaiting_validation)
+        self.assertEqual(analysis.retention_pending, 3 * POINT)
+        self.assertEqual(analysis.unsatisfactory_protected, 0)
         self.assertEqual(analysis.anomaly_backups, 4 * POINT + 4)
         self.assertGreaterEqual(analysis.anomaly_protected, analysis.anomaly_backups)
         self.assertEqual(analysis.other_intermediate, 12 * (24 + 18 + 6))
@@ -324,7 +326,7 @@ class SpecialCasesTest(_AnalysisTest):
         self.assertTrue(job.partial)
         self.assertEqual(job.bucket, BUCKET_ANOMALY)
         self.assertTrue(analysis.partial)
-        self.assertEqual(analysis.awaiting_validation, 0)
+        self.assertEqual(analysis.retention_pending, 0)
 
 
 if __name__ == "__main__":

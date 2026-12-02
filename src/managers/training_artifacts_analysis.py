@@ -4,20 +4,25 @@ trainings of the open project (EF-09, first step).
 
 Manager layer, no widget. It reads the trainings and jobs through
 TrainingManager, surveys each job folder with the Infrastructure survey,
-and applies the protection policy validated by the architect: the
-OneTrainer backup points of a job stay protected unless the training
-succeeded, its final LoRA is present and the user validated it. The
-Toolkit has no validation mechanism yet, so no backup point is eligible
-today: the points of succeeded jobs are reported as "awaiting
-validation". Nothing is written, no job state is changed, nothing is
-saved, no event is published. Every figure is an estimate built from
-logical file sizes, recomputed at each analysis.
+and applies the protection policy: **every OneTrainer backup point stays
+protected**. The user's appraisal of a job's final LoRA (not assessed,
+being evaluated, validated, unsatisfactory) is shown next to the job and
+checked against the file as it is now, but it never makes a backup point
+eligible: the retention of the backup points is a separate decision that
+belongs to a later cleanup mission, so the "eligible" bucket exists but
+nothing can enter it. Nothing is written, no job state is changed,
+nothing is saved, no event is published. Every figure is an estimate
+built from logical file sizes, recomputed at each analysis.
 
-The backup bytes of every job fall in exactly one of four buckets
-(state-protected, awaiting validation, eligible, anomaly), so these four
-add up to the total of the backup points; "recoverable after validation"
-is the awaiting-validation bucket seen from the other side and is not
-added to it.
+The backup bytes of every job fall in exactly one of five buckets
+(state-protected, retention decision pending, kept because the LoRA was
+judged unsatisfactory, eligible, anomaly), so these five add up to the
+total of the backup points.
+
+The appraisal check is read-only and two-level: size and modification
+time are compared first (a quick check that never proves the content);
+the SHA-256 of the file is recomputed only for a job with a decision
+whose size is equal and whose modification time differs.
 """
 
 import shutil
@@ -35,9 +40,23 @@ from src.infrastructure.storage.training_artifacts import (
     CATEGORY_LOGS,
     CATEGORY_UNCLASSIFIED,
     JobFolderSurvey,
+    ScanCancelled,
     is_link_or_reparse_point,
     survey_folder_size,
     survey_job_folder,
+)
+from src.infrastructure.storage.file_fingerprint import FingerprintCancelled
+from src.managers.lora_assessment import (
+    ASSESSMENT_EVALUATING,
+    ASSESSMENT_NONE,
+    ASSESSMENT_UNSATISFACTORY,
+    ASSESSMENT_VALIDATED,
+    CHECK_MISSING,
+    CHECK_NOT_ASSESSED,
+    CHECK_UNVERIFIABLE,
+    AssessmentCheck,
+    check_assessment,
+    normalise_status,
 )
 from src.managers.training_manager import (
     TRAINING_JOB_STATE_CANCELLED,
@@ -49,7 +68,9 @@ from src.managers.training_manager import (
 )
 
 BUCKET_STATE_PROTECTED = "state_protected"
-BUCKET_AWAITING_VALIDATION = "awaiting_validation"
+BUCKET_RETENTION_PENDING = "retention_pending"
+BUCKET_UNSATISFACTORY = "unsatisfactory"
+# Never produced in this version: no rule makes a backup point eligible.
 BUCKET_ELIGIBLE = "eligible"
 BUCKET_ANOMALY = "anomaly"
 
@@ -61,10 +82,22 @@ STATE_PROTECTION_REASONS = {
     TRAINING_JOB_STATE_CANCELLED: "Entraînement annulé",
 }
 
-REASON_AWAITING_VALIDATION = (
-    "LoRA final présent, en attente de validation (le Toolkit ne permet pas encore "
-    "de valider un LoRA)"
+_RETENTION_PENDING = "décision de conservation des points de reprise non prise"
+REASON_RETENTION_NOT_ASSESSED = f"LoRA final non évalué ; {_RETENTION_PENDING}"
+REASON_RETENTION_EVALUATING = f"Évaluation du LoRA final en cours ; {_RETENTION_PENDING}"
+REASON_RETENTION_VALIDATED = (
+    f"LoRA final validé par l'utilisateur ; {_RETENTION_PENDING} "
+    "(une validation n'autorise aucun nettoyage)"
 )
+REASON_UNSATISFACTORY = (
+    "LoRA final jugé insatisfaisant par l'utilisateur : points de reprise conservés "
+    "(ils peuvent servir à reprendre ou poursuivre un entraînement)"
+)
+RETENTION_REASONS = {
+    ASSESSMENT_NONE: REASON_RETENTION_NOT_ASSESSED,
+    ASSESSMENT_EVALUATING: REASON_RETENTION_EVALUATING,
+    ASSESSMENT_VALIDATED: REASON_RETENTION_VALIDATED,
+}
 REASON_FINAL_MISSING = "Entraînement réussi, mais LoRA final introuvable ou vide"
 REASON_FINAL_ELSEWHERE = "Résultat final enregistré à un autre emplacement que celui attendu"
 REASON_STATE_UNRECOGNIZED = "État de l'entraînement non reconnu"
@@ -94,8 +127,16 @@ class JobArtifacts:
     final_lora_present: bool = False
     final_lora_size: int = 0
     imported: Optional[bool] = None
-    # None: the Toolkit has no validation mechanism (never inferred).
-    validated: Optional[bool] = None
+    # The user's appraisal of the final LoRA, as the Toolkit understands it
+    # (never inferred), and what looking at the file again gave.
+    assessment: str = ASSESSMENT_NONE
+    assessment_at: float = 0.0
+    assessment_check: str = CHECK_NOT_ASSESSED
+    assessment_check_detail: str = ""
+    # True when the content was verified although the date differs.
+    assessment_date_differs: bool = False
+    # True when the file was read again (SHA-256 recomputed) for this analysis.
+    assessment_content_read: bool = False
     backup_count: int = 0
     backup_size: int = 0
     last_backup_size: int = 0
@@ -114,8 +155,12 @@ class JobArtifacts:
     partial: bool = False
 
     @property
-    def recoverable_after_validation(self) -> int:
-        return self.bucket_size if self.bucket == BUCKET_AWAITING_VALIDATION else 0
+    def retention_pending(self) -> int:
+        return self.bucket_size if self.bucket == BUCKET_RETENTION_PENDING else 0
+
+    @property
+    def unsatisfactory_protected(self) -> int:
+        return self.bucket_size if self.bucket == BUCKET_UNSATISFACTORY else 0
 
     @property
     def eligible(self) -> int:
@@ -156,12 +201,12 @@ class TrainingArtifactsAnalysis:
         return self._bucket(BUCKET_STATE_PROTECTED)
 
     @property
-    def awaiting_validation(self) -> int:
-        return self._bucket(BUCKET_AWAITING_VALIDATION)
+    def retention_pending(self) -> int:
+        return self._bucket(BUCKET_RETENTION_PENDING)
 
     @property
-    def recoverable_after_validation(self) -> int:
-        return self.awaiting_validation
+    def unsatisfactory_protected(self) -> int:
+        return self._bucket(BUCKET_UNSATISFACTORY)
 
     @property
     def eligible_now(self) -> int:
@@ -256,6 +301,31 @@ def _fill_from_survey(job: JobArtifacts, survey: JobFolderSurvey) -> None:
         )
 
 
+def _apply_assessment(item: JobArtifacts, job, file_path, analysed, should_cancel) -> None:
+    """Copies the user's appraisal onto the analysed item and checks it
+    against the file, read-only. A folder that was not analysed (unsafe,
+    shared or missing) is never opened."""
+    item.assessment = normalise_status(job.validation_status)
+    if item.assessment == ASSESSMENT_NONE:
+        return
+    item.assessment_at = job.validation_at
+    if not analysed:
+        outcome = AssessmentCheck(CHECK_UNVERIFIABLE, "dossier de l'exécution non analysé")
+    elif not item.final_lora_present:
+        outcome = AssessmentCheck(CHECK_MISSING, "LoRA final introuvable ou vide")
+    else:
+        try:
+            outcome = check_assessment(
+                job, file_path, check_content=True, should_cancel=should_cancel
+            )
+        except FingerprintCancelled:
+            raise ScanCancelled()
+    item.assessment_check = outcome.result
+    item.assessment_check_detail = outcome.detail
+    item.assessment_date_differs = outcome.date_differs
+    item.assessment_content_read = outcome.content_read
+
+
 def _apply_policy(job: JobArtifacts, expected_output: str, final_output: str) -> None:
     if not job.in_project:
         job.bucket, job.reasons = BUCKET_ANOMALY, [REASON_ORPHAN]
@@ -269,10 +339,12 @@ def _apply_policy(job: JobArtifacts, expected_output: str, final_output: str) ->
         job.bucket, job.reasons = BUCKET_ANOMALY, [REASON_FINAL_MISSING]
     elif final_output and Path(final_output) != Path(expected_output):
         job.bucket, job.reasons = BUCKET_ANOMALY, [REASON_FINAL_ELSEWHERE]
-    elif job.validated is True:
-        job.bucket, job.reasons = BUCKET_ELIGIBLE, []
+    elif job.assessment == ASSESSMENT_UNSATISFACTORY:
+        job.bucket, job.reasons = BUCKET_UNSATISFACTORY, [REASON_UNSATISFACTORY]
     else:
-        job.bucket, job.reasons = BUCKET_AWAITING_VALIDATION, [REASON_AWAITING_VALIDATION]
+        # Whatever the appraisal (none, being evaluated, validated), the
+        # points stay protected: no rule makes them eligible yet.
+        job.bucket, job.reasons = BUCKET_RETENTION_PENDING, [RETENTION_REASONS[job.assessment]]
     if job.incomplete_backup_count:
         job.reasons.append(REASON_INCOMPLETE_POINT)
 
@@ -336,6 +408,7 @@ def analyse_training_artifacts(
             imported=_imported(job, lora_library_manager),
         )
         resolved = str(folder.resolve(strict=False)).lower()
+        analysed = False
         if unsafe_root or _unsafe_components(training_root, folder):
             item.reasons = [REASON_UNSAFE_PATH]
             item.anomalies.append(REASON_UNSAFE_PATH)
@@ -350,8 +423,15 @@ def analyse_training_artifacts(
                 item.anomalies.append(REASON_MISSING_FOLDER)
             else:
                 item.analysed = True
+                analysed = True
                 _fill_from_survey(item, survey)
+                _apply_assessment(
+                    item, job, job.final_output_path or paths.expected_output_path,
+                    analysed, should_cancel,
+                )
                 _apply_policy(item, paths.expected_output_path, job.final_output_path)
+        if not analysed:
+            _apply_assessment(item, job, "", False, should_cancel)
         analysis.jobs.append(item)
 
     # Concept snapshot of each training's last Prepare (protected, shown
