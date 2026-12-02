@@ -348,6 +348,29 @@ class AppraisalWindowTest(_PageCase):
         self.assertTrue(dialog.radios[ASSESSMENT_VALIDATED].isEnabled())
         self.assertEqual(self._recorded(job), (ASSESSMENT_NONE, 0.0, 0, 0, ""))
 
+    def test_the_window_fits_a_small_screen_and_never_shows_a_long_path_inline(self):
+        # The initial width is a capped share of the available width.
+        from PySide6.QtCore import QSize
+        self.assertEqual(assessment_module.initial_width(QSize(1920, 1040)), 640)
+        self.assertEqual(assessment_module.initial_width(QSize(800, 600)), 640)
+        self.assertEqual(assessment_module.initial_width(QSize(500, 400)), 450)
+
+        job = self._job()
+        dialog = self._dialog(job)
+        dialog.show()
+        QApplication.processEvents()
+        screen = dialog.screen().availableGeometry().size()
+        # A long unbroken path would force a window wider than the screen:
+        # only the file name is shown, the full path is on hover.
+        self.assertNotIn(str(self.folder), dialog.file_label.text())
+        self.assertEqual(dialog.file_label.toolTip(), job.final_output_path)
+        self.assertLessEqual(dialog.width(), screen.width())
+        self.assertLessEqual(dialog.height(), screen.height())
+        self.assertLessEqual(dialog.minimumSizeHint().width(), screen.width())
+        self.assertLessEqual(dialog.minimumSizeHint().width(), 700)
+        for button in (dialog.confirm_button, dialog.close_button):
+            self.assertTrue(dialog.rect().contains(button.geometry()), button.text())
+
     def test_the_meaning_of_an_appraisal_is_always_visible_and_there_is_no_deletion(self):
         dialog = self._dialog(self._job())
         self.assertEqual(dialog.meaning_label.text(), APPRAISAL_MEANING)

@@ -20,8 +20,11 @@ In every failure case the previous appraisal is left exactly as it was.
 """
 
 import time
+from pathlib import Path
 from typing import Optional
 
+from PySide6.QtCore import QSize
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -63,12 +66,21 @@ CHANGED_BEFORE_RECORDING = (
     "Le fichier a changé depuis le calcul de son empreinte. Aucune décision n'a été "
     "enregistrée ; l'empreinte est recalculée."
 )
+# Initial width: a share of the screen's available width, capped, so the
+# window fits small screens and Windows display scaling (a long unbroken
+# path would otherwise make it far wider than the screen).
+SCREEN_SHARE = 0.9
+PREFERRED_WIDTH = 640
 RADIO_TEXTS = {
     ASSESSMENT_NONE: WITHDRAW_TEXT,
     ASSESSMENT_EVALUATING: STATUS_LABELS[ASSESSMENT_EVALUATING],
     ASSESSMENT_VALIDATED: STATUS_LABELS[ASSESSMENT_VALIDATED],
     ASSESSMENT_UNSATISFACTORY: STATUS_LABELS[ASSESSMENT_UNSATISFACTORY],
 }
+
+
+def initial_width(available: QSize) -> int:
+    return min(PREFERRED_WIDTH, int(available.width() * SCREEN_SHARE))
 
 
 def _format_mtime(mtime_ns: int) -> str:
@@ -91,7 +103,10 @@ class LoraAssessmentDialog(QDialog):
 
         layout = QVBoxLayout(self)
 
-        self.file_label = QLabel(f"Fichier : {self._path}")
+        self.file_label = QLabel(
+            f"Fichier : {Path(self._path).name or '—'} (exécution {job.job_id[:8]})"
+        )
+        self.file_label.setToolTip(self._path)
         self.file_label.setWordWrap(True)
         layout.addWidget(self.file_label)
 
@@ -144,6 +159,10 @@ class LoraAssessmentDialog(QDialog):
         self.close_button.clicked.connect(self.reject)
         buttons.addWidget(self.close_button)
         layout.addLayout(buttons)
+
+        screen = (parent.screen() if parent is not None else None) or QGuiApplication.primaryScreen()
+        available = screen.availableGeometry().size() if screen is not None else QSize(1280, 720)
+        self.resize(initial_width(available), 10)
 
         self.radios[self.recorded_status].setChecked(True)
         self._refresh_current_label()
