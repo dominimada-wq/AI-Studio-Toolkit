@@ -1,0 +1,40 @@
+{
+  "base_commit": "3219691fd28dcc7156ac204923234b219679fee8",
+  "sources": {
+    "CHANGELOG.md": {
+      "bytes": 117072,
+      "sha256": "076b096b57fd80d85f56bf1e194930088008eb35fc1b822e101010343bfbe0ac",
+      "lines": 435
+    }
+  },
+  "role": "Manifeste de référence de l'archivage de l'entrée de la Mission 181, réalisé par la Mission 191 : immuable ; un archivage ultérieur crée son propre manifeste. Il complète sans les modifier le manifeste de la Mission 183 (docs/archive/MANIFEST.json) et ceux des Missions 184 à 190 (docs/archive/MANIFEST_M174.json, docs/archive/MANIFEST_M175.json, docs/archive/MANIFEST_M176.json, docs/archive/MANIFEST_M177.json, docs/archive/MANIFEST_M178.json, docs/archive/MANIFEST_M179.json, docs/archive/MANIFEST_M180.json).",
+  "exactness": "La source est le blob Git de CHANGELOG.md au commit de base (fins de ligne LF). L'entrée archivée est dite exacte lorsque ses octets sont identiques à la tranche indiquée de cette source.",
+  "files": [
+    {
+      "kind": "changelog_archive_block",
+      "file": "docs/archive/changelog/CHANGELOG_M181-M181.md",
+      "bytes": 9944,
+      "sha256": "22f209f17fd36c2843187cf3ee33f5ec4ce003feead0cf457f649ff7d02209d9",
+      "entries": [
+        181
+      ],
+      "note": "En-tête d'archive et Sommaire de la mission 181 ajoutés (le Sommaire reprend les lignes 244 à 247 du CHANGELOG.md de base) ; l'entrée suit à l'identique."
+    }
+  ],
+  "changelog_entries": [
+    {
+      "mission": 181,
+      "heading": "## v0.2-mission181 — 2026-10-19 (publiée et close administrativement avec réserves ; campagne partitionnée examinée ; périmètre canonique incomplet, L18 non exécuté ; suite complète partitionnée non validée)",
+      "date": "2026-10-19",
+      "file": "docs/archive/changelog/CHANGELOG_M181-M181.md",
+      "source_file": "CHANGELOG.md",
+      "source_lines": [
+        419,
+        435
+      ],
+      "archive_first_line": 14,
+      "bytes": 8425,
+      "sha256": "fe4437f1d05567ce53b7825deadafb0fa0bf91d583a4e128a4946f31228944fd"
+    }
+  ]
+}
