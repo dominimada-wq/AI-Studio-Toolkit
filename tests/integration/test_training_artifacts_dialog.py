@@ -153,8 +153,16 @@ class PresentationTest(_DialogTest):
         analysis = dialog.analysis
         self.assertEqual(dialog.summary_labels["backups_total"].text(), format_size(analysis.backups_total))
         self.assertEqual(dialog.summary_labels["state_protected"].text(), format_size(analysis.state_protected))
-        self.assertIn("à ne pas additionner", dialog.summary_labels["recoverable_after_validation"].text())
+        # No appraisal anywhere in this project: every backup point of a
+        # succeeded job is kept with "retention decision not taken".
+        self.assertEqual(dialog.summary_labels["retention_pending"].text(), format_size(analysis.retention_pending))
+        self.assertNotIn("recoverable_after_validation", dialog.summary_labels)
+        self.assertNotIn("awaiting_validation", dialog.summary_labels)
         self.assertEqual(dialog.summary_labels["eligible_now"].text(), f"0 o — {ELIGIBLE_NONE_NOTE}")
+        self.assertTrue(ELIGIBLE_NONE_NOTE.startswith(
+            "Aucune éligibilité au nettoyage n'est déterminée dans cette version. "
+            "Tous les points de reprise restent conservés."
+        ))
         eligible_row = dialog.summary_form.labelForField(dialog.summary_labels["eligible_now"])
         self.assertEqual(eligible_row.text(), ELIGIBLE_LABEL)
         self.assertIn("Ce classement ne constitue pas une autorisation de suppression.", ELIGIBLE_NONE_NOTE)
@@ -165,8 +173,8 @@ class PresentationTest(_DialogTest):
         self.assertTrue(dialog.status_label.text().startswith("Analyse terminée."))
         self.assertEqual(dialog.table.rowCount(), 3)
         self.assertEqual([dialog.table.horizontalHeaderItem(i).text() for i in range(len(COLUMNS))], COLUMNS)
-        validation = COLUMNS.index("Validation")
-        self.assertEqual({dialog.table.item(r, validation).text() for r in range(3)}, {"non disponible"})
+        appraisal = COLUMNS.index("Appréciation du LoRA")
+        self.assertEqual({dialog.table.item(r, appraisal).text() for r in range(3)}, {"Non évalué"})
         self.assertEqual(snapshot(self.project.root), before)
 
     def test_the_window_offers_no_deletion(self):
@@ -191,7 +199,7 @@ class PresentationTest(_DialogTest):
             job_cell = dialog.table.item(row, COLUMNS.index("Job")).data(Qt.UserRole)
             detail = dialog.detail_text.toPlainText()
             self.assertIn(f"Exécution (job) : {job_cell}", detail)
-            self.assertIn("Validation du LoRA : non disponible", detail)
+            self.assertIn("Appréciation du LoRA final : Non évalué", detail)
             self.assertIn("toujours protégé", detail)
         dialog.table.clearSelection()
         self.assertEqual(dialog.detail_text.toPlainText(), "")

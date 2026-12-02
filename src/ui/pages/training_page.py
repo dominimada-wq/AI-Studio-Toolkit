@@ -32,6 +32,7 @@ from src.engines.caption_length_check import (
     fingerprint_caption_inputs,
 )
 from src.engines.onetrainer_launch import OneTrainerLaunchError, resolve_onetrainer_launch
+from src.managers.lora_assessment import ASSESSMENT_NONE, CHECK_MISSING, check_assessment, normalise_status
 from src.managers.lora_library_manager import LoRALibraryError
 from src.managers.training_manager import (
     TRAINING_ARCHITECTURE_SD15,
@@ -48,6 +49,8 @@ from src.managers.training_manager import (
 from src.managers.workspace_manager import WorkspaceManagerError
 from src.ui.caption_check_worker import CaptionCheckWorker
 from src.ui.dialogs.caption_check_dialog import CaptionCheckDialog
+from src.ui.dialogs.lora_assessment_dialog import LoraAssessmentDialog
+from src.ui.lora_assessment_text import describe_appraisal
 from src.ui.training_job_runner import TrainingJobRunner
 from src.utils.lora_library_path import LoRALibraryPathError, resolve_lora_library_root
 
@@ -1012,6 +1015,15 @@ class TrainingPage(QWidget):
         self.use_lora_in_inference_button.clicked.connect(self.use_selected_lora_in_inference)
 
         layout.addWidget(self.use_lora_in_inference_button)
+
+        # The user's own appraisal of the final LoRA: a declaration that
+        # changes the protection of no file (it does not mean "saved",
+        # "useless to resume a training" or "deletion authorised").
+        self.assess_lora_button = QPushButton("Apprécier le LoRA final…")
+        self.assess_lora_button.setEnabled(False)
+        self.assess_lora_button.clicked.connect(self.assess_selected_job)
+
+        layout.addWidget(self.assess_lora_button)
 
         self._refresh_job_controls()
 
@@ -2724,7 +2736,23 @@ class TrainingPage(QWidget):
         if job.state != TRAINING_JOB_STATE_SUCCEEDED:
             return status
 
-        if not job.final_output_path or not Path(job.final_output_path).is_file():
+        # The appraisal comes before the import state, so the line still
+        # ends with that state. Only the quick check (size and date) is
+        # done here: the file is never read to build this list.
+        file_found = bool(job.final_output_path) and Path(job.final_output_path).is_file()
+        check = (
+            check_assessment(job, job.final_output_path, check_content=False)
+            if file_found else None
+        )
+        status = f"{status} — " + describe_appraisal(
+            job.validation_status,
+            job.validation_at,
+            check.result if check is not None and check.result != CHECK_MISSING else "",
+            check.detail if check is not None else "",
+            short=True,
+        )
+
+        if not file_found:
             return f"{status} — fichier introuvable"
 
         if not job.imported_lora_id:
@@ -2739,8 +2767,55 @@ class TrainingPage(QWidget):
     def _on_job_selection_changed(self, current, previous):
         self._refresh_import_button_state()
 
+    def _assessable_job(self):
+        """
+        The single Job (if any) whose final LoRA the user may appraise:
+        the selected row, succeeded, with its final file present -- or
+        already carrying an appraisal, which can always be withdrawn.
+        """
+        item = self.jobs_list.currentItem()
+        if item is None:
+            return None
+
+        training = self.training_manager.active_training
+        if training is None:
+            return None
+
+        job_id = item.data(Qt.UserRole)
+        job = next((j for j in training.jobs if j.job_id == job_id), None)
+
+        if job is None or job.state != TRAINING_JOB_STATE_SUCCEEDED:
+            return None
+
+        if job.final_output_path and Path(job.final_output_path).is_file():
+            return job
+        if normalise_status(job.validation_status) != ASSESSMENT_NONE:
+            return job
+        return None
+
+    def assess_selected_job(self):
+        """
+        Opens the appraisal window for the selected job. Whatever its
+        outcome, the list is rebuilt from the real data (the selection is
+        kept by job id), so the row and the buttons always show what is
+        recorded.
+        """
+        job = self._assessable_job()
+        if job is None:
+            return
+
+        dialog = LoraAssessmentDialog(
+            self.training_manager, self.workspace_manager, job, parent=self
+        )
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+            self._refresh_jobs_list()
+
     def _refresh_import_button_state(self):
         self.import_lora_button.setEnabled(self._importable_job() is not None)
+        self.assess_lora_button.setEnabled(self._assessable_job() is not None)
         # Mission 109: recomputed from the same real data every time,
         # right alongside the import button — never a value cached at
         # import time, so a LoRA deleted afterwards correctly disables

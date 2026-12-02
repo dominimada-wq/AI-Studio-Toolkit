@@ -33,31 +33,35 @@ from PySide6.QtWidgets import (
 )
 
 from src.infrastructure.storage.training_artifacts import ScanCancelled
+from src.managers.lora_assessment import CHECK_CONTENT_VERIFIED
 from src.managers.training_artifacts_analysis import (
-    BUCKET_AWAITING_VALIDATION,
-    BUCKET_ELIGIBLE,
+    BUCKET_RETENTION_PENDING,
     BUCKET_STATE_PROTECTED,
+    BUCKET_UNSATISFACTORY,
     NoProjectOpenError,
     analyse_training_artifacts,
 )
+from src.ui.lora_assessment_text import STATUS_LABELS, describe_appraisal
 
 TITLE = "Espace occupé par les entraînements"
 INFORMATIVE_NOTICE = (
     "Fenêtre informative : aucun fichier n'est supprimé, déplacé ni modifié. "
     "Les volumes sont des tailles logiques relevées au moment de l'analyse "
     "(1 Go = 1 milliard d'octets) ; ils ne garantissent pas l'espace qui serait "
-    "réellement libéré. Le Toolkit ne permet pas encore de valider un LoRA final : "
-    "les points de reprise des entraînements réussis restent donc protégés, en "
-    "attente de validation, et aucun n'est éligible au nettoyage. "
+    "réellement libéré. Tous les points de reprise restent conservés : l'appréciation "
+    "d'un LoRA final (non évalué, évaluation en cours, validé, insatisfaisant) est une "
+    "déclaration de l'utilisateur ; elle ne les rend pas éligibles au nettoyage, ne signifie "
+    "ni « sauvegardé » ni « inutile pour reprendre un entraînement » et n'autorise aucune "
+    "suppression. "
     "Si des fichiers sont modifiés pendant l'analyse, les résultats peuvent être "
     "inexacts. Ces modifications ne sont pas détectées."
 )
 ELIGIBLE_LABEL = "Points de reprise répondant aux critères de conservation :"
 ELIGIBLE_NONE_NOTE = (
-    "Aucun actuellement : la validation des LoRA n'est pas encore disponible. "
+    "Aucune éligibilité au nettoyage n'est déterminée dans cette version. "
+    "Tous les points de reprise restent conservés. "
     "Ce classement ne constitue pas une autorisation de suppression."
 )
-ELIGIBLE_NOT_AN_AUTHORISATION = "Ce classement ne constitue pas une autorisation de suppression."
 PROJECT_CHANGED_MESSAGE = (
     "Le projet ouvert a changé pendant l'analyse : ses résultats ont été ignorés. "
     "Cliquez sur « Actualiser »."
@@ -81,18 +85,19 @@ COLUMNS = [
     "Créé le",
     "LoRA final",
     "Importé",
-    "Validation",
+    "Appréciation du LoRA",
     "Points",
     "Taille des points",
     "Dernier point",
     "Total",
-    "Récupérable après validation",
+    "Décision de conservation non prise",
     "Éligible",
     "Protection",
 ]
 
 PROTECTION_COLUMN = COLUMNS.index("Protection")
 JOB_COLUMN = COLUMNS.index("Job")
+APPRAISAL_COLUMN = COLUMNS.index("Appréciation du LoRA")
 
 # Window size: a share of the screen's available area, capped, so the
 # window fits small screens and Windows display scaling.
@@ -104,9 +109,11 @@ MAX_WINDOW_SIZE = QSize(1400, 950)
 TABLE_STRETCH, DETAIL_STRETCH = 2, 1
 TABLE_MIN_LINES, DETAIL_MIN_LINES = 5, 8
 MIN_HEIGHT_SCREEN_SHARE = 0.12
-# Width cap of the Protection column, in average characters; longer text
-# is elided ("…") and stays readable in the tooltip and the detail.
+# Width cap of the Protection and appraisal columns, in average characters;
+# longer text is elided ("…") and stays readable in the tooltip and the
+# detail.
 PROTECTION_COLUMN_CHARS = 48
+APPRAISAL_COLUMN_CHARS = 34
 
 _LIVE_WORKERS = set()
 _LIVE_LOCK = threading.Lock()
@@ -292,8 +299,8 @@ class TrainingArtifactsDialog(QDialog):
         for key, label in (
             ("backups_total", "Points de reprise (total) :"),
             ("state_protected", "Protégés par l'état de l'entraînement :"),
-            ("awaiting_validation", "En attente de validation du LoRA final :"),
-            ("recoverable_after_validation", "Potentiellement récupérables après validation :"),
+            ("retention_pending", "Protégés, décision de conservation non prise :"),
+            ("unsatisfactory_protected", "Protégés, LoRA jugé insatisfaisant :"),
             ("eligible_now", ELIGIBLE_LABEL),
             ("anomaly_protected", "Protégés pour anomalie ou rôle inconnu :"),
             ("other_intermediate", "Autres fichiers intermédiaires (hors points de reprise) :"),
@@ -454,15 +461,12 @@ class TrainingArtifactsDialog(QDialog):
         values = {
             "backups_total": format_size(analysis.backups_total),
             "state_protected": format_size(analysis.state_protected),
-            "awaiting_validation": format_size(analysis.awaiting_validation),
-            "recoverable_after_validation": (
-                f"jusqu'à {format_size(analysis.recoverable_after_validation)} "
-                "(même volume que la ligne précédente, à ne pas additionner ; sous réserve des autres protections)"
+            "retention_pending": format_size(analysis.retention_pending),
+            "unsatisfactory_protected": (
+                f"{format_size(analysis.unsatisfactory_protected)} "
+                "(conservés : ils peuvent servir à reprendre ou poursuivre un entraînement)"
             ),
-            "eligible_now": (
-                f"{format_size(analysis.eligible_now)} — "
-                f"{ELIGIBLE_NONE_NOTE if analysis.eligible_now == 0 else ELIGIBLE_NOT_AN_AUTHORISATION}"
-            ),
+            "eligible_now": f"{format_size(analysis.eligible_now)} — {ELIGIBLE_NONE_NOTE}",
             "anomaly_protected": format_size(analysis.anomaly_protected),
             "other_intermediate": (
                 f"{format_size(analysis.other_intermediate)} (caches, copies du dataset, journaux ; protégés)"
@@ -482,12 +486,12 @@ class TrainingArtifactsDialog(QDialog):
                 (format_size(job.final_lora_size) if job.final_lora_present else "absent",
                  job.final_lora_size if job.final_lora_present else -1),
                 ({True: "oui", False: "non", None: "non vérifié"}[job.imported], str(job.imported)),
-                ("non disponible", 0),
+                (self._appraisal_text(job, short=True), self._appraisal_key(job)),
                 (str(job.backup_count), job.backup_count),
                 (format_size(job.backup_size), job.backup_size),
                 (format_size(job.last_backup_size) if job.backup_count else "—", job.last_backup_size),
                 (format_size(job.total_size), job.total_size),
-                (format_size(job.recoverable_after_validation), job.recoverable_after_validation),
+                (format_size(job.retention_pending), job.retention_pending),
                 (format_size(job.eligible), job.eligible),
                 ("; ".join(job.reasons) or "—", "; ".join(job.reasons)),
             ]
@@ -495,7 +499,11 @@ class TrainingArtifactsDialog(QDialog):
                 item = _SortableItem(text, key)
                 # Full text on hover: the complete job identifier and every
                 # protection reason (also shown in the detail).
-                item.setToolTip(job.job_id if column == JOB_COLUMN else text)
+                item.setToolTip(
+                    job.job_id if column == JOB_COLUMN
+                    else self._appraisal_text(job, short=False) if column == APPRAISAL_COLUMN
+                    else text
+                )
                 if column == 0:
                     item.setData(Qt.UserRole + 1, row)
                 self.table.setItem(row, column, item)
@@ -504,6 +512,9 @@ class TrainingArtifactsDialog(QDialog):
         protection_cap = self.fontMetrics().averageCharWidth() * PROTECTION_COLUMN_CHARS
         if self.table.columnWidth(PROTECTION_COLUMN) > protection_cap:
             self.table.setColumnWidth(PROTECTION_COLUMN, protection_cap)
+        appraisal_cap = self.fontMetrics().averageCharWidth() * APPRAISAL_COLUMN_CHARS
+        if self.table.columnWidth(APPRAISAL_COLUMN) > appraisal_cap:
+            self.table.setColumnWidth(APPRAISAL_COLUMN, appraisal_cap)
 
         status = "Analyse terminée."
         if analysis.partial:
@@ -511,6 +522,21 @@ class TrainingArtifactsDialog(QDialog):
         if analysis.notes:
             status += " " + " ".join(analysis.notes)
         self.status_label.setText(status)
+
+    def _appraisal_text(self, job, short: bool) -> str:
+        verified_at = self.analysis.analysed_at if self.analysis is not None else None
+        return describe_appraisal(
+            job.assessment, job.assessment_at, job.assessment_check,
+            detail=job.assessment_check_detail,
+            verified_at=verified_at if job.assessment_check == CHECK_CONTENT_VERIFIED else None,
+            short=short,
+        )
+
+    @staticmethod
+    def _appraisal_key(job):
+        """Sort key: undecided first, then by status, then by decision date."""
+        order = list(STATUS_LABELS).index(job.assessment) if job.assessment in STATUS_LABELS else 0
+        return f"{order}-{job.assessment_at:020.3f}"
 
     def _selected_job(self):
         if self.analysis is None:
@@ -529,8 +555,11 @@ class TrainingArtifactsDialog(QDialog):
             return
         bucket_text = {
             BUCKET_STATE_PROTECTED: "protégés (état de l'entraînement)",
-            BUCKET_AWAITING_VALIDATION: "protégés, en attente de validation du LoRA final",
-            BUCKET_ELIGIBLE: "éligibles",
+            BUCKET_RETENTION_PENDING: "protégés, décision de conservation non prise",
+            BUCKET_UNSATISFACTORY: (
+                "protégés, LoRA jugé insatisfaisant (conservés : ils peuvent servir à reprendre "
+                "ou poursuivre un entraînement)"
+            ),
         }.get(job.bucket, "protégés (anomalie)")
         lines = [
             f"Entraînement : {job.training_name or job.training_id}",
@@ -540,7 +569,8 @@ class TrainingArtifactsDialog(QDialog):
             f"Créé le : {_format_time(job.created_at)} ; terminé le : {_format_time(job.ended_at)}",
             f"LoRA final : {'présent, ' + format_size(job.final_lora_size) if job.final_lora_present else 'absent'} — toujours protégé",
             f"Import dans la bibliothèque : {({True: 'oui', False: 'non', None: 'non vérifié'})[job.imported]} (une copie dans la bibliothèque n'est pas une sauvegarde)",
-            "Validation du LoRA : non disponible (le Toolkit ne permet pas encore de valider un LoRA)",
+            f"Appréciation du LoRA final : {self._appraisal_text(job, short=False)} "
+            "(déclaration de l'utilisateur ; elle ne rend aucun point éligible et n'autorise aucune suppression)",
             f"Points de reprise : {job.backup_count} ({format_size(job.backup_size)}), dont {job.incomplete_backup_count} incomplet(s) ; dernier point : {format_size(job.last_backup_size) if job.backup_count else '—'}",
             f"Points de reprise complets : {bucket_text}",
             f"Caches : {format_size(job.cache_size)} ; copie du dataset : {format_size(job.concept_size)} ; journaux : {format_size(job.logs_size)} ; configuration : {format_size(job.config_size)} ; rôle inconnu : {format_size(job.unclassified_size)}",
