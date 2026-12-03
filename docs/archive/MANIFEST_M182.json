@@ -1,0 +1,40 @@
+{
+  "base_commit": "c6f4fbeb719811d76e2a432e721a7d7c934b1485",
+  "sources": {
+    "CHANGELOG.md": {
+      "bytes": 114637,
+      "sha256": "94eb3173a7bb147bc071d0187ee65ba67f6b429217f30d788aac157b6424f644",
+      "lines": 436
+    }
+  },
+  "role": "Manifeste de référence de l'archivage de l'entrée de la Mission 182, réalisé par la Mission 192 : immuable ; un archivage ultérieur crée son propre manifeste. Il complète sans les modifier le manifeste de la Mission 183 (docs/archive/MANIFEST.json) et ceux des Missions 184 à 191 (docs/archive/MANIFEST_M174.json, docs/archive/MANIFEST_M175.json, docs/archive/MANIFEST_M176.json, docs/archive/MANIFEST_M177.json, docs/archive/MANIFEST_M178.json, docs/archive/MANIFEST_M179.json, docs/archive/MANIFEST_M180.json, docs/archive/MANIFEST_M181.json).",
+  "exactness": "La source est le blob Git de CHANGELOG.md au commit de base (fins de ligne LF). L'entrée archivée est dite exacte lorsque ses octets sont identiques à la tranche indiquée de cette source.",
+  "files": [
+    {
+      "kind": "changelog_archive_block",
+      "file": "docs/archive/changelog/CHANGELOG_M182-M182.md",
+      "bytes": 11306,
+      "sha256": "07c542282e07c921d0c3fda8278cf06df20395ab54c03224d92b36f3bff289f8",
+      "entries": [
+        182
+      ],
+      "note": "En-tête d'archive et Sommaire de la mission 182 ajoutés (le Sommaire reprend les lignes 245 à 248 du CHANGELOG.md de base) ; l'entrée suit à l'identique."
+    }
+  ],
+  "changelog_entries": [
+    {
+      "mission": 182,
+      "heading": "## v0.2-mission182 — 2026-10-20 (publiée et close administrativement avec réserves ; validation ciblée examinée ; suite complète non validée)",
+      "date": "2026-10-20",
+      "file": "docs/archive/changelog/CHANGELOG_M182-M182.md",
+      "source_file": "CHANGELOG.md",
+      "source_lines": [
+        420,
+        436
+      ],
+      "archive_first_line": 14,
+      "bytes": 9820,
+      "sha256": "ff5832e3272be288da30d6cafc15bfdaef64951cb705d7f886682ee072227ab3"
+    }
+  ]
+}
