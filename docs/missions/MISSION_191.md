@@ -1,6 +1,8 @@
 # Mission 191 — Analyser en lecture seule l'espace occupé par les entraînements (EF-09, première étape)
 
-> **STATUT (2026-12-01) : Mission 191 réalisée et vérifiée localement (52 tests créés ; validation ciblée de douze modules puis du module de la fenêtre ; vérifications manuelle et visuelle réalisées par l'architecte) ; quatre commits fonctionnels locaux non poussés ; documentation en cours de finalisation ; suite complète non validée ; ni publiée ni close.** Aucun tag, aucun push, aucune Release n'est décidé ni anticipé. Les Missions 187 (partie B reportée), 188, 189 et 190 attendent leur publication, dans cet ordre ; les commits de cette mission les suivent. Mission indépendante de la réserve R24 : aucun moteur, aucune génération, aucun entraînement, aucun usage du GPU. **Aucune suppression n'existe ni n'est autorisée.**
+> **STATUT (2026-12-08) : Mission 191 réalisée et vérifiée localement ; documentation commitée ; publication prévue dans la Release commune des Missions 187 à 192 ; suite complète non validée ; ni publiée ni close.** Aucune suppression n'existe ni n'est autorisée.
+>
+> *Statut antérieur, daté et dépassé :* **STATUT (2026-12-01) : Mission 191 réalisée et vérifiée localement (52 tests créés ; validation ciblée de douze modules puis du module de la fenêtre ; vérifications manuelle et visuelle réalisées par l'architecte) ; quatre commits fonctionnels locaux non poussés ; documentation en cours de finalisation ; suite complète non validée ; ni publiée ni close.** Aucun tag, aucun push, aucune Release n'est décidé ni anticipé. Les Missions 187 (partie B reportée), 188, 189 et 190 attendent leur publication, dans cet ordre ; les commits de cette mission les suivent. Mission indépendante de la réserve R24 : aucun moteur, aucune génération, aucun entraînement, aucun usage du GPU. **Aucune suppression n'existe ni n'est autorisée.**
 
 ## 1. Objet
 

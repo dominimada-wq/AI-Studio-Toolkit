@@ -1,6 +1,8 @@
 # Mission 192 — Statut de validation des LoRA : appréciation explicite du LoRA final d'une exécution d'entraînement
 
-> **STATUT (2026-12-03) : Mission 192 réalisée et vérifiée localement (120 tests créés ; validation ciblée de dix-sept modules, un processus par module ; vérification manuelle de l'architecte sur une copie isolée du projet d'essai, huit étapes) ; huit commits de code locaux non poussés ; documentation commitée ; suite complète non validée ; ni publiée ni close.** Aucun tag, aucun push, aucune Release n'est décidé ni anticipé. Les Missions 187 (partie B reportée), 188, 189, 190 et 191 attendent leur publication, dans cet ordre ; les commits de cette mission les suivent. Mission indépendante de la réserve R24 : aucun moteur, aucune génération, aucun entraînement, aucun usage du GPU. **Aucune suppression n'existe ni n'est autorisée, et aucun statut ne rend un point de reprise éligible au nettoyage.**
+> **STATUT (2026-12-08) : Mission 192 réalisée et vérifiée localement ; vérification avant publication des Missions 187 à 192 faite (section 16) ; publication prévue dans une Release commune ; suite complète non validée ; ni publiée ni close.** Aucune suppression n'existe ni n'est autorisée.
+>
+> *Statut antérieur, daté et dépassé :* **STATUT (2026-12-03) : Mission 192 réalisée et vérifiée localement (120 tests créés ; validation ciblée de dix-sept modules, un processus par module ; vérification manuelle de l'architecte sur une copie isolée du projet d'essai, huit étapes) ; huit commits de code locaux non poussés ; documentation commitée ; suite complète non validée ; ni publiée ni close.** Aucun tag, aucun push, aucune Release n'est décidé ni anticipé. Les Missions 187 (partie B reportée), 188, 189, 190 et 191 attendent leur publication, dans cet ordre ; les commits de cette mission les suivent. Mission indépendante de la réserve R24 : aucun moteur, aucune génération, aucun entraînement, aucun usage du GPU. **Aucune suppression n'existe ni n'est autorisée, et aucun statut ne rend un point de reprise éligible au nettoyage.**
 
 ## 1. Objet
 
@@ -132,3 +134,41 @@ Aucune réserve existante n'est fermée. R24 et R30 à R33 restent ouvertes. Lim
 ## 15. Archivage documentaire
 
 L'entrée de la Mission 182 sort de `CHANGELOG.md` (onzième entrée intégrale) : `docs/archive/changelog/CHANGELOG_M182-M182.md` et `docs/archive/MANIFEST_M182.json` (octets, empreintes et plage de lignes dans le manifeste et dans `docs/archive/README.md`). L'index de `CHANGELOG.md` et `docs/archive/README.md` sont actualisés. `docs/archive/CORRESPONDANCE.md` et les archives et manifestes existants ne sont pas modifiés.
+
+## 16. Vérification avant publication des Missions 187 à 192 (2026-12-08)
+
+Autorisée par l'architecte. Code testé : `726c2ac` ; `src` et `tests` y sont identiques à ceux de `cfe459b`. Aucune génération ni aucun test sous charge.
+
+**Périmètre.** 32 modules sur 82, un processus par module (sauf mention), choisis d'après les imports de code modifié (analyse statique). Réglages et dossiers temporaires redirigés avant tout import du projet, Qt hors écran, écritures hors du bac à sable, réseau et programmes externes refusés.
+
+**Exception autorisée, limitée à sept tests** : les deux tests de `InferencePageComfyUILifecycleRealStartTest`, qui lancent le faux ComfyUI du dépôt (vérifié par lecture : il n'importe que `os`, `sys` et `time` et ne fait qu'attendre) ; les cinq tests de `LoopbackEndToEndTest` qui ouvrent un serveur sur `127.0.0.1`, port aléatoire.
+
+**Résultat** (chaque test compté une fois ; dans ces 32 modules, aucun test en échec, ignoré, exclu ou non exécuté) :
+
+| Ensemble | Tests réussis |
+|---|---|
+| 29 modules, campagne | 1 821 |
+| `test_datasets_page`, classe par classe | 108 |
+| `test_inference_page`, complément | 279 |
+| `test_diagnostic_protocol_errors`, complément | 61 |
+| **Total** | **2 269** |
+
+Une simulation : la jonction de `test_comfyui_download_local_name`, créée dans le processus au lieu de `cmd /c mklink /J`.
+
+**Deux dispositifs.** La campagne et `test_datasets_page` classe par classe : interception par `sys.addaudithook`. Le complément : remplacement de fonctions Python, protections des fichiers comprises (autotest de 26 contrôles), d'une couverture non identique à l'interception. Dans les deux, une écriture faite par le code natif de Qt échappe à la protection des fichiers.
+
+**Origine des 108 tests de `test_datasets_page`.** Exécution classe par classe du 2026-12-08, de 17:03:23 à 17:03:43 : sept processus, sept journaux `datasets_page_classe_<Classe>.log` (31, 15, 8, 30, 5, 6 et 13 tests ; 108 identifiants distincts), dans `campagne_32_modules_20261208_complement\datasets_page_classe_par_classe\` (`datasets_page_classe_seule`, exécution antérieure, n'est pas compté). **Protection des fichiers active** : le lanceur installait alors l'interception sans condition, le mode sans protection n'ayant été ajouté qu'ensuite. Les fichiers de résultat n'enregistrent pas l'état du dispositif ; ce point est établi par le lanceur et la chronologie de ses modifications (version de campagne conservée dans `campagne_32_modules_20261208\res_campagne1\guard_campagne1.py`, alors complétée d'un filtre de tests et d'une trace de plantage).
+
+**Écart de protection découvert.** Trois exécutions de diagnostic ont eu lieu ensuite **sans la protection des fichiers** : `test_datasets_page` en entier deux fois, puis `test_diagnostic_protocol_errors` une fois (arrêté à 47 tests sur 61). Redirections et refus de réseau et de programmes étaient conservés. Ce retrait n'a été signalé à l'architecte qu'au bilan final. Aucun de ces résultats n'est compté.
+
+**Incident provoqué par le lanceur.** Avec l'interception, `test_datasets_page` exécuté en entier s'arrêtait avec `0xC0000374` au 90ᵉ test (4 fois sur 4) ; sans elle, 108/108 (2 fois sur 2). Le plantage est attribué au déclenchement par le lanceur, sans exclure une fragilité de Qt que ce dispositif révèle. Il est **distinct de la réserve R3** (Mission 177, antérieure à ce lanceur, toujours inexpliquée) et **sans lien établi avec les coupures de la machine** (seul le processus de test s'arrêtait).
+
+**Contrôles.** Après le complément, aucun faux processus ni serveur restant ; le Toolkit et Ollama, ouverts avant les tests, sont inchangés (Ollama était à l'écoute pendant la campagne, tout réseau étant refusé). Une comparaison avant/après a encadré la campagne, chaque série de relances (dont celles sans protection) et le complément : **aucune modification détectée**.
+
+**Limites de cette comparaison.** À la campagne, elle portait sur 2 364 éléments : réglages réels et registre LoRA (empreinte SHA-256), bibliothèque LoRA (`Models`), projets d'essai (`J:\Recette-AIStudio-Essai`) et dossiers LoRA de ComfyUI et de Forge (taille et date ; empreinte pour les seuls `project.json`), plus `git status` et `HEAD`. Elle ne voit pas les autres emplacements des disques (reste des dossiers des moteurs, projets situés ailleurs, sauvegardes), le registre Windows, les fichiers ignorés par Git, un nouveau changement dans un fichier que Git signalait déjà modifié ou non suivi, les dossiers vides, les lectures, un contenu changé à taille et date identiques sur les fichiers sans empreinte, ni une modification annulée avant le second relevé. **Elle ne prouve donc pas qu'aucune écriture n'a eu lieu**, en particulier pendant les trois exécutions sans protection.
+
+**Générations réelles.** Six générations du 2026-12-08 : leur rattachement à cfe459b est déduit du reflog et des dates ; le chemin du processus n'a pas été enregistré.
+
+**Portée.** Ce n'est pas une suite complète : 50 modules non relancés, dont L18. Aucune réserve n'est fermée.
+
+**Preuves hors dépôt** : `J:\Projets\Notes-AI-Studio-Toolkit\campagne_32_modules_20261208\` et `campagne_32_modules_20261208_complement\` (résultats, journaux, lanceurs, manifestes SHA-256).
