@@ -1,5 +1,7 @@
 # Mission 189 — Afficher et copier les paramètres de génération d'une image dans son aperçu (EF-03, étapes 1 et 2)
 
+> **Note de régularisation (2026-12-09).** La Mission 189 a été **publiée le 2026-12-09** dans la Release **`v0.2-mission187`**, qui regroupe les Missions 187 à 192 (https://github.com/dominimada-wq/AI-Studio-Toolkit/releases/tag/v0.2-mission187 ; tag annoté, objet `175f65e273f292de06678beacc31c9d18e21d986`, ciblant exactement `5b95ab7270a3bdedb8c3da10e5306c99eb2ce8b6`) ; elle n'a ni tag ni Release distincts. **Statut courant : publiée, non close.** La **clôture administrative reste à décider** ; la publication n'est ni une validation technique complète ni la fermeture d'une réserve. Les statuts ci-dessous (dont « ni publiée ni close », « commits locaux non poussés » et « aucun tag, aucun push, aucune Release n'est décidé ») sont **historiques** : ils sont ceux de leur date de rédaction, indiquée en tête de chacun, et sont conservés tels quels.
+
 > **STATUT (2026-12-01) : Mission 189 implémentée et testée automatiquement (validation ciblée de huit modules, 801 tests réussis) ; vérification manuelle réalisée par l'architecte (sans moteur ni génération) ; deux commits fonctionnels locaux non poussés ; suite complète non validée ; ni publiée ni close.** Aucun tag, aucun push, aucune Release n'est décidé ni anticipé. Les Missions 187 (partie B reportée) et 188 attendent leur publication, la 187 en premier ; les commits de cette mission les suivent.
 
 ## 1. Objectif et limites
