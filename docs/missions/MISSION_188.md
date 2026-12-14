@@ -1,5 +1,7 @@
 # Mission 188 — Ouvrir une image de la galerie dans un autre logiciel depuis un menu contextuel (EF-02)
 
+> **Clôture (2026-12-14).** La Mission 188 est **close administrativement avec réserves**, sur décision de l'architecte, avec les autres Missions 187 à 192. **Statut courant : publiée le 2026-12-09 (Release `v0.2-mission187`) et close avec réserves** ; il remplace la mention « publiée, non close » de la note du 2026-12-09, conservée telle quelle. Aucune réserve n'est fermée : R1 à R37 restent ouvertes (propres à cette mission : R25) ; suite complète non validée ; diagnostic des coupures non résolu. Cette clôture n'est pas une validation technique complète.
+
 > **Note de régularisation (2026-12-09).** La Mission 188 a été **publiée le 2026-12-09** dans la Release **`v0.2-mission187`**, qui regroupe les Missions 187 à 192 (https://github.com/dominimada-wq/AI-Studio-Toolkit/releases/tag/v0.2-mission187 ; tag annoté, objet `175f65e273f292de06678beacc31c9d18e21d986`, ciblant exactement `5b95ab7270a3bdedb8c3da10e5306c99eb2ce8b6`) ; elle n'a ni tag ni Release distincts. **Statut courant : publiée, non close.** La **clôture administrative reste à décider** ; la publication n'est ni une validation technique complète ni la fermeture d'une réserve. Les statuts ci-dessous (dont « ni publiée ni close », « commits locaux non poussés » et « aucun tag, aucun push, aucune Release n'est décidé ») sont **historiques** : ils sont ceux de leur date de rédaction, indiquée en tête de chacun, et sont conservés tels quels.
 
 > **STATUT (2026-11-30) : Mission 188 implémentée et testée automatiquement (validation ciblée de cinq modules, 382 tests réussis) ; vérification manuelle réalisée par l'architecte (sans moteur ni génération) ; deux commits fonctionnels locaux non poussés ; suite complète non validée ; ni publiée ni close.** Aucun tag, aucun push, aucune Release n'est décidé ni anticipé. La Mission 187 reste ouverte (partie A validée, partie B reportée) : ses commits précèdent ceux de cette mission, et elle devra être publiée la première.
@@ -73,6 +75,8 @@ Procédure hors dépôt `PROCEDURE_MANUELLE_M188_EF02_20261130.md` ; Toolkit rel
 ## 8. Limites connues et réserve R25
 
 **R25** (limite de couverture) est inscrite au registre : collage vérifié vers Codex seulement (ChatGPT et Claude non vérifiés séparément) ; contenu de la fenêtre « Ouvrir avec » propre à Windows et dépendant des logiciels installés ; « Ouvrir avec… » et l'Explorateur propres à Windows (non proposés ailleurs, non testés hors de Windows) ; modules construisant `MainWindow` non lancés ; « Image introuvable » vérifié par les tests seulement. Aucune réserve existante n'est fermée.
+
+**Précision du 2026-12-14** : « modules construisant `MainWindow` non lancés » vaut pour la mission. Le 2026-12-08, 15 des 16 modules dont le texte construit `MainWindow` ont réussi lors de la vérification avant publication (`test_training_artifacts_dialog` non relancé ; `MISSION_192.md` section 16, preuves hors dépôt `campagne_32_modules_20261208`), sur le même code que la version publiée. Cela n'établit pas qu'ils exercent le menu contextuel ; R25 reste ouverte.
 
 ## 9. Preuves hors dépôt (jamais versionnées)
 

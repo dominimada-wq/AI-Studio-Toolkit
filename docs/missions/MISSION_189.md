@@ -1,5 +1,7 @@
 # Mission 189 — Afficher et copier les paramètres de génération d'une image dans son aperçu (EF-03, étapes 1 et 2)
 
+> **Clôture (2026-12-14).** La Mission 189 est **close administrativement avec réserves**, sur décision de l'architecte, avec les autres Missions 187 à 192. **Statut courant : publiée le 2026-12-09 (Release `v0.2-mission187`) et close avec réserves** ; il remplace la mention « publiée, non close » de la note du 2026-12-09, conservée telle quelle. Aucune réserve n'est fermée : R1 à R37 restent ouvertes (propres à cette mission : R26) ; suite complète non validée ; diagnostic des coupures non résolu. Cette clôture n'est pas une validation technique complète.
+
 > **Note de régularisation (2026-12-09).** La Mission 189 a été **publiée le 2026-12-09** dans la Release **`v0.2-mission187`**, qui regroupe les Missions 187 à 192 (https://github.com/dominimada-wq/AI-Studio-Toolkit/releases/tag/v0.2-mission187 ; tag annoté, objet `175f65e273f292de06678beacc31c9d18e21d986`, ciblant exactement `5b95ab7270a3bdedb8c3da10e5306c99eb2ce8b6`) ; elle n'a ni tag ni Release distincts. **Statut courant : publiée, non close.** La **clôture administrative reste à décider** ; la publication n'est ni une validation technique complète ni la fermeture d'une réserve. Les statuts ci-dessous (dont « ni publiée ni close », « commits locaux non poussés » et « aucun tag, aucun push, aucune Release n'est décidé ») sont **historiques** : ils sont ceux de leur date de rédaction, indiquée en tête de chacun, et sont conservés tels quels.
 
 > **STATUT (2026-12-01) : Mission 189 implémentée et testée automatiquement (validation ciblée de huit modules, 801 tests réussis) ; vérification manuelle réalisée par l'architecte (sans moteur ni génération) ; deux commits fonctionnels locaux non poussés ; suite complète non validée ; ni publiée ni close.** Aucun tag, aucun push, aucune Release n'est décidé ni anticipé. Les Missions 187 (partie B reportée) et 188 attendent leur publication, la 187 en premier ; les commits de cette mission les suivent.
@@ -79,6 +81,8 @@ Procédure hors dépôt `PROCEDURE_MANUELLE_M189_EF03_20261201.md` ; Toolkit rel
 ## 8. Limites connues et réserve R26
 
 **R26** (limite de couverture) est inscrite au registre : défilement d'un texte très long vérifié par les tests seulement ; aperçu d'Inference non vu à la main ; aucune image du projet d'essai ne porte les champs de taille de la Mission 187 (affichage de ces champs vérifié par les tests seulement, en attendant la partie B) ; modules construisant `MainWindow` non lancés. Aucune réserve existante n'est fermée.
+
+**Précision du 2026-12-14** : « modules construisant `MainWindow` non lancés » vaut pour la mission. Le 2026-12-08, 15 des 16 modules dont le texte construit `MainWindow` ont réussi lors de la vérification avant publication (`test_training_artifacts_dialog` non relancé ; `MISSION_192.md` section 16, preuves hors dépôt `campagne_32_modules_20261208`), sur le même code que la version publiée. Cela n'établit pas qu'ils exercent le panneau des paramètres ; R26 reste ouverte.
 
 ## 9. Preuves hors dépôt (jamais versionnées)
 

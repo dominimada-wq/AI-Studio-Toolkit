@@ -1,5 +1,7 @@
 # Mission 187 — Choisir la taille de sortie d'une génération avec une image de référence et enregistrer la taille réellement reçue (EF-04)
 
+> **Clôture (2026-12-14).** La Mission 187 est **close administrativement avec réserves**, sur décision de l'architecte, avec les autres Missions 187 à 192. **Statut courant : publiée le 2026-12-09 (Release `v0.2-mission187`) et close avec réserves** ; il remplace la mention « publiée, non close » de la note du 2026-12-09, conservée telle quelle. Aucune réserve n'est fermée : R1 à R37 restent ouvertes (propres à cette mission : R24) ; suite complète non validée ; diagnostic des coupures non résolu. Cette clôture n'est pas une validation technique complète.
+
 > **Note de régularisation (2026-12-09).** La Mission 187 a été **publiée le 2026-12-09** dans la Release **`v0.2-mission187`**, qui regroupe les Missions 187 à 192 (https://github.com/dominimada-wq/AI-Studio-Toolkit/releases/tag/v0.2-mission187 ; tag annoté, objet `175f65e273f292de06678beacc31c9d18e21d986`, ciblant exactement `5b95ab7270a3bdedb8c3da10e5306c99eb2ce8b6`) ; elle n'a ni tag ni Release distincts. La partie B de la vérification manuelle a été réalisée et validée le 2026-12-08 (section 10). **Statut courant : publiée, non close.** La **clôture administrative reste à décider** ; la publication n'est ni une validation technique complète ni la fermeture d'une réserve. Les statuts ci-dessous (dont « ni publiée ni close », « commits locaux non poussés » et « aucun tag, aucun push, aucune Release n'est décidé ») sont **historiques** : ils sont ceux de leur date de rédaction, indiquée en tête de chacun, et sont conservés tels quels.
 
 > **STATUT (2026-12-08) : Mission 187 implémentée, corrigée et testée automatiquement (992 tests ciblés au 2026-11-30) ; partie A de la vérification manuelle validée le 2026-11-30, partie B (six générations réelles ComfyUI et Forge) réalisée et validée par l'architecte le 2026-12-08 ; neuf commits fonctionnels locaux non poussés ; suite complète non validée ; ni publiée ni close. Réserve R24 maintenue, réduite aux limites de la section 9.** La réussite de ces essais **ne clôt pas le diagnostic des coupures de la machine**, dont la cause reste inexpliquée. **Décision du même jour, après ces essais** : la condition du 2026-12-07 interdisant toute publication avec R24 ouverte est levée ; les Missions 187 à 192 seront publiées par une seule Release ; aucun push, tag ni publication à ce stade. Détail : sections 8 à 10 et 16.
@@ -175,3 +177,13 @@ L'entrée de la Mission 177 sort de `CHANGELOG.md` (onzième entrée intégrale)
 - **Décisions de l'architecte** : six essais dans l'ordre 3, 2, 1, 6, 5, 4, un accord avant chacun, enchaînés sans redémarrage pour observer la tenue en usage normal ; les six validés ; maintien de R24 (reformulée) et de R26 ; mise à jour documentaire.
 - **Aucun code modifié, aucun test automatisé relancé.**
 - **Reste à décider** : clôture et publication, dans l'ordre 187 → 192, sur autorisation explicite ; suite complète toujours non validée.
+
+## 17. Séance du 2026-12-14 : clôture avec réserves
+
+- **Décision de l'architecte** : clôture administrative avec réserves des Missions 187 à 192 ; R1 à R37 restent ouvertes.
+- **Release** : publication de `v0.2-mission187` confirmée.
+- **Série complémentaire avec le LoRA training 04 (hors mission)** : dix essais les 2026-12-09 et 2026-12-10 (neuf avec le LoRA, un témoin sans LoRA), sans coupure, réussis et validés par l'architecte le 2026-12-14. Les mentions antérieures d'une série à autoriser sont dépassées ; aucun essai n'est à reproposer.
+- **R24** : l'essai C-L3 (ComfyUI 0.30.0 lancé à la main, 936 × 1672, « Taille de la référence », LoRA training 04 à 1,0) a réussi une fois. La réserve **reste ouverte** : une seule réussite, une seule image de référence et un seul checkpoint.
+- **F-L3** : le trou d'enregistrement de 5,1 s du collecteur GPU vient, selon l'architecte, de l'échec d'une mise à jour logicielle (les journaux relus ne l'avaient pas établi). Il est exclu de l'évaluation ; aucun nouvel essai.
+- **Diagnostic des coupures** : non résolu ; ces réussites n'en établissent pas la cause.
+- **Aucun code modifié, aucun test ni moteur lancé.** Preuves hors dépôt : dossiers `V2_*` de `outils_diagnostic\enregistreur_v3\generations_observees\`, chacun avec son bilan.
