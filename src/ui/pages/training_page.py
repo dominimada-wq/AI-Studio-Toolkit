@@ -2725,13 +2725,21 @@ class TrainingPage(QWidget):
         Mission 103 section 3.3: the four import states, computed fresh
         — never a cached boolean — from the Job's own fields and a
         fresh read of the Central LoRA Library.
+
+        The short job identifier follows the date: the same 8 characters
+        the appraisal and disk space windows show. It is left out when the
+        stored value is empty or is not text.
         """
         timestamp = (
             datetime.fromtimestamp(job.created_at).strftime("%Y-%m-%d %H:%M")
             if job.created_at
             else "?"
         )
-        status = f"{timestamp} — {job.state}"
+        parts = [timestamp]
+        if isinstance(job.job_id, str) and job.job_id:
+            parts.append(job.job_id[:8])
+        parts.append(str(job.state))
+        status = " — ".join(parts)
 
         if job.state != TRAINING_JOB_STATE_SUCCEEDED:
             return status

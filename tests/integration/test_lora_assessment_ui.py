@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -221,6 +222,51 @@ class TrainingPageTest(_PageCase):
         row = self._row(job.job_id)
         self.assertIn("Non évalué", row)
         self.assertTrue(row.endswith("importable"), row)
+
+    @staticmethod
+    def _date(job):
+        return datetime.fromtimestamp(job.created_at).strftime("%Y-%m-%d %H:%M")
+
+    def test_the_line_shows_the_short_job_identifier_after_the_date(self):
+        job = self._job()
+        self.assertEqual(
+            self._row(job.job_id),
+            f"{self._date(job)} — {job.job_id[:8]} — succeeded — Non évalué — importable",
+        )
+
+    def test_jobs_that_did_not_succeed_are_told_apart_by_their_identifier(self):
+        first = self._job(state=TRAINING_JOB_STATE_FAILED, file=False)
+        second = self._job(state=TRAINING_JOB_STATE_FAILED, file=False)
+        self.assertNotEqual(first.job_id[:8], second.job_id[:8])
+        for job in (first, second):
+            with self.subTest(job=job.job_id):
+                self.assertEqual(
+                    self._row(job.job_id), f"{self._date(job)} — {job.job_id[:8]} — failed"
+                )
+
+    def test_an_empty_or_non_text_identifier_is_left_out_and_the_list_still_builds(self):
+        job = self._job()
+        for value in ("", None, 42):
+            with self.subTest(job_id=value):
+                job.job_id = value
+                self.page.update_trainings()
+                self.assertEqual(self.page.jobs_list.count(), 1)
+                self.assertEqual(
+                    self.page.jobs_list.item(0).text(),
+                    f"{self._date(job)} — succeeded — Non évalué — importable",
+                )
+
+    def test_a_stored_state_that_is_not_text_is_shown_as_before_and_the_list_still_builds(self):
+        job = self._job(state=TRAINING_JOB_STATE_FAILED, file=False)
+        for value in (None, 42, ["failed"]):
+            with self.subTest(state=value):
+                job.state = value
+                self.page.update_trainings()
+                self.assertEqual(self.page.jobs_list.count(), 1)
+                self.assertEqual(
+                    self.page.jobs_list.item(0).text(),
+                    f"{self._date(job)} — {job.job_id[:8]} — {value}",
+                )
 
     def test_the_list_shows_the_quick_check_and_never_says_identical(self):
         job = self._job()
