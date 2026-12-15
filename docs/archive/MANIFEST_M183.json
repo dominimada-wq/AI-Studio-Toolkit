@@ -1,0 +1,40 @@
+{
+  "base_commit": "250cd1fb8d537906cc6b21e8fc713fe0d989d5dd",
+  "sources": {
+    "CHANGELOG.md": {
+      "bytes": 118121,
+      "sha256": "1cd66cc3cd644498fddcdf910af7055c713eb812930e9fb3514aec5a6d76d7ef",
+      "lines": 463
+    }
+  },
+  "role": "Manifeste de référence de l'archivage de l'entrée de la Mission 183, réalisé par la Mission 193 : immuable ; un archivage ultérieur crée son propre manifeste. Il complète sans les modifier le manifeste de la Mission 183 (docs/archive/MANIFEST.json) et ceux des Missions 184 à 192 (docs/archive/MANIFEST_M174.json, docs/archive/MANIFEST_M175.json, docs/archive/MANIFEST_M176.json, docs/archive/MANIFEST_M177.json, docs/archive/MANIFEST_M178.json, docs/archive/MANIFEST_M179.json, docs/archive/MANIFEST_M180.json, docs/archive/MANIFEST_M181.json, docs/archive/MANIFEST_M182.json).",
+  "exactness": "La source est le blob Git de CHANGELOG.md au commit de base (fins de ligne LF). L'entrée archivée est dite exacte lorsque ses octets sont identiques à la tranche indiquée de cette source.",
+  "files": [
+    {
+      "kind": "changelog_archive_block",
+      "file": "docs/archive/changelog/CHANGELOG_M183-M183.md",
+      "bytes": 6899,
+      "sha256": "3af43761fbb528216efb9712f8b421510bf8c7a62c394ec2d38d36f418570afe",
+      "entries": [
+        183
+      ],
+      "note": "En-tête d'archive et Sommaire de la mission 183 ajoutés (le Sommaire reprend les lignes 248 à 251 du CHANGELOG.md de base) ; l'entrée suit à l'identique."
+    }
+  ],
+  "changelog_entries": [
+    {
+      "mission": 183,
+      "heading": "## v0.2-mission183 — 2026-10-21 (publiée et close administrativement ; validation documentaire seulement ; réserves techniques inchangées ; suite complète non validée)",
+      "date": "2026-10-21",
+      "file": "docs/archive/changelog/CHANGELOG_M183-M183.md",
+      "source_file": "CHANGELOG.md",
+      "source_lines": [
+        447,
+        463
+      ],
+      "archive_first_line": 14,
+      "bytes": 5365,
+      "sha256": "1236342fbe7f6001257f362e96749b19f62f5e050f4962dbfeb9d9db3c5933cf"
+    }
+  ]
+}
