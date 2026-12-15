@@ -1972,5 +1972,267 @@ class ComfyUIEngineOutputSizePlanTest(unittest.TestCase):
         self.assertNotIn("12", workflow)
 
 
+_TIMEOUT_SUFFIX = (
+    " (request timed out). The Toolkit abandoned this request; "
+    "whether ComfyUI is still processing it is unknown."
+)
+_BASE_URL = "http://127.0.0.1:8188"
+
+
+class _ReadTimesOutResponse:
+    """urlopen() succeeded (headers received) but reading the body raises the given error."""
+
+    def __init__(self, error: BaseException):
+        self._error = error
+        self.read_calls = 0
+        self.closed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.closed = True
+        return False
+
+    def read(self):
+        self.read_calls += 1
+        raise self._error
+
+
+def _timeout_errors():
+    """One fresh instance of every form in which urllib reports an expired delay."""
+    return {
+        "bare TimeoutError": TimeoutError("timed out"),
+        "socket.timeout": socket.timeout("timed out"),
+        "URLError wrapping a TimeoutError": urllib.error.URLError(TimeoutError("timed out")),
+        "Windows 10060": TimeoutError(10060, "connection attempt failed"),
+    }
+
+
+def _not_timeout_errors():
+    """Network failures that are not an expired delay and keep the 'unreachable' report."""
+    return {
+        "URLError with a text reason": urllib.error.URLError("Connection refused"),
+        "URLError wrapping a refused connection": urllib.error.URLError(
+            ConnectionRefusedError(10061, "refused")
+        ),
+        "connection reset": ConnectionResetError(10054, "reset"),
+        "connection aborted": ConnectionAbortedError(10053, "aborted"),
+        "name resolution": socket.gaierror(11001, "getaddrinfo failed"),
+        "generic OSError": OSError("network down"),
+        # Decided by type, never by text: a text reason is not a timeout.
+        "URLError whose text reason is 'timed out'": urllib.error.URLError("timed out"),
+        # No recursion into nested reasons (urllib never builds this one).
+        "nested URLError": urllib.error.URLError(urllib.error.URLError(TimeoutError("timed out"))),
+    }
+
+
+class ComfyUIEngineTimeoutReportTest(unittest.TestCase):
+    """
+    An expired delay is reported as such, and every other network failure keeps
+    the 'unreachable' report. The two places that used to group them are covered:
+    the JSON requests (all go through _request_json) and the image download.
+    Entirely simulated: urlopen is replaced, nothing is contacted.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp_dir, ignore_errors=True)
+        self.image_path = str(Path(self.tmp_dir) / "reference.png")
+        Path(self.image_path).write_bytes(b"placeholder image bytes")
+        self.output_dir = str(Path(self.tmp_dir) / "output")
+        Path(self.output_dir).mkdir()
+        self.engine = ComfyUIEngine(base_url=_BASE_URL, timeout=600.0)
+
+    def _json_calls(self):
+        # (label, call, target named in the message)
+        return [
+            ("submit", lambda e: e.submit({"1": {}}, "client"), "/prompt"),
+            ("wait_for_result", lambda e: e.wait_for_result("abc", poll_interval=0), "/history/abc"),
+            ("upload_image", lambda e: e.upload_image(self.image_path), "/upload/image"),
+            ("list_checkpoints", lambda e: e.list_checkpoints(), "/object_info/CheckpointLoaderSimple"),
+            ("list_loras", lambda e: e.list_loras(), "/object_info/LoraLoader"),
+            ("list_samplers", lambda e: e.list_samplers(), "/object_info/KSampler"),
+            ("list_schedulers", lambda e: e.list_schedulers(), "/object_info/KSampler"),
+            ("check_connection", lambda e: e.check_connection(), "/object_info/CheckpointLoaderSimple"),
+        ]
+
+    def _download(self, engine=None):
+        return (engine or self.engine).download_output("out.png", "", "output", self.output_dir)
+
+    # --- an expired delay ------------------------------------------------
+
+    def test_an_expired_delay_is_reported_as_such_on_every_json_request(self):
+        for call_label, call, target in self._json_calls():
+            for error_label, error in _timeout_errors().items():
+                with self.subTest(call=call_label, error=error_label):
+                    with patch("urllib.request.urlopen", side_effect=error) as mock_urlopen:
+                        with self.assertRaises(ComfyUIEngineError) as context:
+                            call(self.engine)
+
+                    self.assertEqual(
+                        str(context.exception),
+                        f"ComfyUI did not respond within 600 s for {target}" + _TIMEOUT_SUFFIX,
+                    )
+                    self.assertIs(context.exception.__cause__, error)
+                    # No automatic second attempt: no duplicate submission.
+                    self.assertEqual(mock_urlopen.call_count, 1)
+
+    def test_an_expired_delay_is_reported_as_such_when_downloading_the_image(self):
+        for error_label, error in _timeout_errors().items():
+            with self.subTest(error=error_label):
+                with patch("urllib.request.urlopen", side_effect=error) as mock_urlopen:
+                    with self.assertRaises(ComfyUIEngineError) as context:
+                        self._download()
+
+                self.assertEqual(
+                    str(context.exception),
+                    "ComfyUI did not respond within 600 s for /view (out.png)" + _TIMEOUT_SUFFIX,
+                )
+                self.assertIs(context.exception.__cause__, error)
+                self.assertEqual(mock_urlopen.call_count, 1)
+                # Nothing is written when the image never arrived.
+                self.assertEqual(list(Path(self.output_dir).iterdir()), [])
+
+    def test_an_expired_delay_while_reading_the_response_is_reported_as_such_on_every_json_request(self):
+        # urlopen() itself succeeds (the status line and headers arrived); the
+        # delay expires later, in response.read() -- the bare TimeoutError case.
+        for call_label, call, target in self._json_calls():
+            for error_label, error in _timeout_errors().items():
+                if error_label == "URLError wrapping a TimeoutError":
+                    continue  # urllib wraps only while connecting or sending, never while reading
+                with self.subTest(call=call_label, error=error_label):
+                    response = _ReadTimesOutResponse(error)
+                    with patch("urllib.request.urlopen", return_value=response) as mock_urlopen:
+                        with self.assertRaises(ComfyUIEngineError) as context:
+                            call(self.engine)
+
+                    self.assertEqual(
+                        str(context.exception),
+                        f"ComfyUI did not respond within 600 s for {target}" + _TIMEOUT_SUFFIX,
+                    )
+                    self.assertIs(context.exception.__cause__, error)
+                    self.assertEqual(response.read_calls, 1)
+                    self.assertTrue(response.closed)
+                    self.assertEqual(mock_urlopen.call_count, 1)
+
+    def test_an_expired_delay_while_reading_the_image_is_reported_as_such_and_writes_nothing(self):
+        for error_label, error in _timeout_errors().items():
+            if error_label == "URLError wrapping a TimeoutError":
+                continue  # urllib wraps only while connecting or sending, never while reading
+            with self.subTest(error=error_label):
+                response = _ReadTimesOutResponse(error)
+                with patch("urllib.request.urlopen", return_value=response) as mock_urlopen:
+                    with self.assertRaises(ComfyUIEngineError) as context:
+                        self._download()
+
+                self.assertEqual(
+                    str(context.exception),
+                    "ComfyUI did not respond within 600 s for /view (out.png)" + _TIMEOUT_SUFFIX,
+                )
+                self.assertIs(context.exception.__cause__, error)
+                self.assertEqual(response.read_calls, 1)
+                self.assertTrue(response.closed)
+                self.assertEqual(mock_urlopen.call_count, 1)
+                # A partly received image is never kept: nothing is written.
+                self.assertEqual(list(Path(self.output_dir).iterdir()), [])
+
+    def test_the_message_names_the_delay_actually_used(self):
+        with patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):
+            with self.assertRaises(ComfyUIEngineError) as short_call:
+                self.engine.check_connection(timeout=5.0)
+            with self.assertRaises(ComfyUIEngineError) as fractional_call:
+                self.engine.list_samplers(timeout=0.5)
+            with self.assertRaises(ComfyUIEngineError) as instance_delay:
+                ComfyUIEngine(base_url=_BASE_URL, timeout=120.0).submit({"1": {}}, "client")
+            with self.assertRaises(ComfyUIEngineError) as download_delay:
+                self._download(ComfyUIEngine(base_url=_BASE_URL, timeout=120.0))
+
+        self.assertIn("did not respond within 5 s for /object_info/CheckpointLoaderSimple", str(short_call.exception))
+        self.assertIn("did not respond within 0.5 s for /object_info/KSampler", str(fractional_call.exception))
+        self.assertIn("did not respond within 120 s for /prompt", str(instance_delay.exception))
+        self.assertIn("did not respond within 120 s for /view (out.png)", str(download_delay.exception))
+
+    def test_an_expired_delay_never_claims_more_than_it_knows(self):
+        with patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):
+            with self.assertRaises(ComfyUIEngineError) as context:
+                self.engine.submit({"1": {}}, "client")
+
+        message = str(context.exception)
+        self.assertIn("unknown", message)
+        self.assertNotIn("unreachable", message)
+        self.assertNotIn("stopped", message)
+
+    # --- everything else keeps its report -------------------------------
+
+    def test_other_network_failures_are_still_reported_as_unreachable(self):
+        calls = [(label, call) for label, call, _target in self._json_calls()]
+        calls.append(("download_output", lambda e: self._download(e)))
+
+        for error_label in _not_timeout_errors():
+            for call_label, call in calls:
+                error = _not_timeout_errors()[error_label]
+                with self.subTest(error=error_label, call=call_label):
+                    with patch("urllib.request.urlopen", side_effect=error):
+                        with self.assertRaises(ComfyUIEngineError) as context:
+                            call(self.engine)
+
+                    self.assertEqual(
+                        str(context.exception),
+                        f"ComfyUI server unreachable at {_BASE_URL}: {error}",
+                    )
+                    self.assertIs(context.exception.__cause__, error)
+
+    def test_http_errors_keep_their_own_report_whatever_the_status(self):
+        for status in (408, 500, 504):
+            with self.subTest(status=status, call="json"):
+                with patch("urllib.request.urlopen", side_effect=_http_error(status, {"error": "boom"})):
+                    with self.assertRaises(ComfyUIEngineError) as context:
+                        self.engine.submit({"1": {}}, "client")
+
+                self.assertIn(f"HTTP {status}", str(context.exception))
+                self.assertNotIn("did not respond", str(context.exception))
+                self.assertNotIn("unreachable", str(context.exception))
+
+            with self.subTest(status=status, call="download"):
+                with patch("urllib.request.urlopen", side_effect=_http_error(status, {})):
+                    with self.assertRaises(ComfyUIEngineError) as context:
+                        self._download()
+
+                self.assertEqual(
+                    str(context.exception), f"ComfyUI returned HTTP {status} for /view (out.png)"
+                )
+
+    def test_the_other_incidents_keep_their_messages(self):
+        with self.subTest(incident="invalid JSON"):
+            with patch("urllib.request.urlopen", return_value=_FakeResponse(b"not json at all")):
+                with self.assertRaises(ComfyUIEngineError) as context:
+                    self.engine.submit({"1": {}}, "client")
+            self.assertNotIn("did not respond", str(context.exception))
+            self.assertNotIn("unreachable", str(context.exception))
+
+        with self.subTest(incident="waiting ceiling"):
+            # The ceiling of wait_for_result() is not a request delay: its own
+            # message is unchanged, and it comes from the engine's clock.
+            engine = ComfyUIEngine(base_url=_BASE_URL, timeout=0.0)
+            with patch("urllib.request.urlopen", return_value=_FakeResponse(b"{}")):
+                with self.assertRaises(ComfyUIEngineError) as context:
+                    engine.wait_for_result("abc", poll_interval=0)
+            self.assertEqual(str(context.exception), "Timed out waiting for ComfyUI result for prompt abc")
+
+        with self.subTest(incident="structurally invalid base URL"):
+            with self.assertRaises(ComfyUIEngineError):
+                ComfyUIEngine(base_url="").list_checkpoints()
+
+    def test_the_classification_reads_the_type_never_the_text(self):
+        # A TimeoutError is a delay whatever it says; a text reason that says
+        # "timed out" is not one.
+        self.assertTrue(ComfyUIEngine._is_timeout(TimeoutError("anything")))
+        self.assertTrue(ComfyUIEngine._is_timeout(urllib.error.URLError(TimeoutError())))
+        self.assertFalse(ComfyUIEngine._is_timeout(urllib.error.URLError("timed out")))
+        self.assertFalse(ComfyUIEngine._is_timeout(OSError("timed out")))
+        self.assertFalse(ComfyUIEngine._is_timeout(ConnectionRefusedError("refused")))
+
+
 if __name__ == "__main__":
     unittest.main()

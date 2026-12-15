@@ -313,6 +313,31 @@ class SettingsPageConnectionDiagnosticsTest(unittest.TestCase):
             "unreachable", self.page.comfyui_connection_status_label.text().lower()
         )
 
+    def test_comfyui_expired_delay_is_shown_as_a_delay_not_as_an_unreachable_server(self):
+        # The real ComfyUIEngine is used (only urlopen is replaced): the label
+        # shows the engine's own message, so this proves what the user reads.
+        self.page.comfyui_url_edit.setText("http://127.0.0.1:8188")
+
+        with patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):
+            self.page.comfyui_test_connection_button.click()
+
+        text = self.page.comfyui_connection_status_label.text()
+        self.assertIn("did not respond within 5 s for /object_info/CheckpointLoaderSimple", text)
+        self.assertNotIn("unreachable", text)
+
+    def test_comfyui_refused_connection_is_still_shown_as_unreachable(self):
+        self.page.comfyui_url_edit.setText("http://127.0.0.1:8188")
+
+        with patch(
+            "urllib.request.urlopen",
+            side_effect=urllib.error.URLError(ConnectionRefusedError(10061, "refused")),
+        ):
+            self.page.comfyui_test_connection_button.click()
+
+        text = self.page.comfyui_connection_status_label.text()
+        self.assertIn("ComfyUI server unreachable at http://127.0.0.1:8188", text)
+        self.assertNotIn("did not respond", text)
+
     @patch("src.ui.pages.settings_page.ForgeEngine")
     def test_forge_failure_shows_an_explicit_status_without_crashing(self, mock_engine_class):
         mock_engine_class.return_value.check_connection.side_effect = ForgeEngineError(

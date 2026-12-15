@@ -297,6 +297,10 @@ class ComfyUIEngine:
         except urllib.error.HTTPError as error:
             raise ComfyUIEngineError(f"ComfyUI returned HTTP {error.code} for /view ({filename})") from error
         except (urllib.error.URLError, OSError) as error:
+            if self._is_timeout(error):
+                raise ComfyUIEngineError(
+                    self._timeout_message(self._timeout, f"/view ({filename})")
+                ) from error
             raise ComfyUIEngineError(f"ComfyUI server unreachable at {self._base_url}: {error}") from error
 
         return self._write_new_output_file(image_bytes, output_directory)
@@ -851,6 +855,29 @@ class ComfyUIEngine:
                 return images[0]
         return None
 
+    @staticmethod
+    def _is_timeout(error: BaseException) -> bool:
+        # urllib raises the timeout itself while waiting for or reading the
+        # response (TimeoutError, alias of socket.timeout) but wraps it in a
+        # URLError when it expires while connecting or sending. Decided by
+        # type only: no recursion into nested reasons and no inspection of
+        # any message text, so a URLError whose `reason` is merely the
+        # string "timed out" is not a timeout here.
+        if isinstance(error, TimeoutError):
+            return True
+        return isinstance(error, urllib.error.URLError) and isinstance(error.reason, TimeoutError)
+
+    @staticmethod
+    def _timeout_message(seconds: float, target: str) -> str:
+        # A timeout only shows that no answer arrived in time: it does not
+        # show that the server is unreachable, nor that the work it was
+        # asked to do has stopped on its side.
+        return (
+            f"ComfyUI did not respond within {seconds:g} s for {target} "
+            "(request timed out). The Toolkit abandoned this request; "
+            "whether ComfyUI is still processing it is unknown."
+        )
+
     def _request_json(self, request: urllib.request.Request, timeout: Optional[float] = None) -> dict:
         # Mission 096: timeout=None (default) keeps every pre-existing
         # caller (list_checkpoints/list_loras/submit/wait_for_result/...)
@@ -879,6 +906,10 @@ class ComfyUIEngine:
                 message = f"{message}: {detail}"
             raise ComfyUIEngineError(message) from error
         except (urllib.error.URLError, OSError) as error:
+            if self._is_timeout(error):
+                raise ComfyUIEngineError(
+                    self._timeout_message(effective_timeout, request.selector)
+                ) from error
             raise ComfyUIEngineError(f"ComfyUI server unreachable at {self._base_url}: {error}") from error
 
         try:
